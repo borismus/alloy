@@ -76,6 +76,7 @@ providers:
 
 # For tools
 serperApiKey: ...       # web_search
+# keenableApiKey: ...   # web_search alternative, used only if serperApiKey is unset
 
 # Expose the embedded server to other devices on the network.
 shareOnNetwork: false   # default off
@@ -198,7 +199,7 @@ Tauri WKWebView and browser-mode shims can use the same surface.
 
 | Tool | Status | Notes |
 |---|---|---|
-| `web_search` | ✓ | Serper; reads top-level `serperApiKey` from config |
+| `web_search` | ✓ | Serper; reads top-level `serperApiKey` from config. Falls back to Keenable (`keenableApiKey`) only when no Serper key is set |
 | `web_fetch` | ✓ | Readable Markdown/text, 30s timeout, streaming 2MB download cap, paged output; private-network URLs require a trusted local model |
 | `read_file` | ✓ | notes/, skills/, conversations/, tasks/, root files |
 | `list_directory` | ✓ | Same allowlist |

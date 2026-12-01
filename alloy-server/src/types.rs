@@ -189,7 +189,7 @@ pub fn builtin_tools_with_subagent_limit(max_subagents: u32) -> Vec<ToolDefiniti
         ),
         def(
             "web_search",
-            "Search the web using Serper API. Returns search results with titles, links, and snippets. Requires SERPER_API_KEY to be configured. When the query mentions a time frame (e.g., \"last 24 hours\", \"this week\", \"recent\"), use the recency parameter to filter results.",
+            "Search the web using Serper API (or Keenable when only keenableApiKey is configured). Returns search results with titles, links, and snippets. Requires SERPER_API_KEY or a Keenable key to be configured. When the query mentions a time frame (e.g., \"last 24 hours\", \"this week\", \"recent\"), use the recency parameter to filter results.",
             &[
                 ("query", "string", r#"Search query (do not include time phrases like "last 24 hours" - use recency parameter instead)"#),
                 ("num_results", "string", r#"Number of results to return (default: "10", max: "20")"#),

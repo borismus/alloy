@@ -98,7 +98,9 @@ best-effort.
 ### Web Search Setup
 
 The `web_search` tool uses [Serper](https://serper.dev/). Add its API key as
-`serperApiKey` in your vault's `config.yaml`; see [SEARCH.md](SEARCH.md). Codex
+`serperApiKey` in your vault's `config.yaml`; see [SEARCH.md](SEARCH.md).
+[Keenable](https://docs.keenable.ai) (`keenableApiKey`) works as an alternative
+when no Serper key is set. Codex
 and Claude subscription models may additionally use their own native web tools.
 
 ### Scheduled Task Runner
