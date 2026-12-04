@@ -38,16 +38,20 @@ function ProviderTag({ model }: { model: ModelInfo }) {
   );
 }
 
+function searchText(text: string): string {
+  return text.toLowerCase().replace(/[-_\s]+/g, ' ');
+}
+
 /**
  * Pre-sorting key: 0 = exact, 1 = name prefix, 2 = name substring,
  * 3 = provider name/tag, 4 = key substring, 5 = no match. Lower wins.
  */
 function rankMatch(query: string, model: ModelInfo): number {
-  const q = query.toLowerCase();
-  const name = model.name.toLowerCase();
-  const key = model.key.toLowerCase();
-  const provider = providerLabel(model.provider, model.key).toLowerCase();
-  const tag = providerTag(model.provider, model.key).toLowerCase();
+  const q = searchText(query);
+  const name = searchText(model.name);
+  const key = searchText(model.key);
+  const provider = searchText(providerLabel(model.provider, model.key));
+  const tag = searchText(providerTag(model.provider, model.key));
   if (name === q || key === q || provider === q || tag === q) return 0;
   if (name.startsWith(q)) return 1;
   if (name.includes(q)) return 2;

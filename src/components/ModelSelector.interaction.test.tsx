@@ -11,6 +11,7 @@ const models: ModelInfo[] = [
   { key: 'openrouter/anthropic/claude-haiku-4.5', name: 'Claude Haiku 4.5', provider: 'openrouter' },
   { key: 'mlx/qwen3.6-27b', name: 'Qwen 3.6 27B', provider: 'mlx', local: true },
   { key: 'mlx-local/qwen3.5-9b', name: 'Qwen3.5 9B', provider: 'mlx-local', local: true },
+  { key: 'codex-cli/gpt-6.2-sol', name: 'GPT-6.2-Sol', provider: 'codex-cli' },
   { key: 'codex-cli/gpt-5.6-sol', name: 'GPT-5.6-Sol', provider: 'codex-cli' },
 ];
 
@@ -207,6 +208,16 @@ describe('ModelSelector interaction', () => {
     const search = await screen.findByRole('searchbox', { name: 'Search models' });
     await user.type(search, 'openai');
     expect(await screen.findByRole('option', { name: /GPT-5.6-Sol/ })).toBeTruthy();
+  });
+
+  it('selects the discovered Codex ID when searching with spaces instead of hyphens', async () => {
+    const onChange = vi.fn();
+    const user = userEvent.setup();
+    render(<Harness onChange={onChange} />);
+    await user.click(screen.getByRole('button', { name: /^Model:/ }));
+    await user.type(await screen.findByRole('searchbox'), 'GPT 6.2');
+    await user.click(await screen.findByRole('option', { name: /GPT-6.2-Sol/ }));
+    expect(onChange).toHaveBeenCalledWith('codex-cli/gpt-6.2-sol');
   });
 
   it('finds custom oMLX providers when searching "omlx"', async () => {
