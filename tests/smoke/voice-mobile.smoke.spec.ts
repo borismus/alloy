@@ -113,7 +113,8 @@ async function installMockMicrophone(page: Page, transcript: string, automaticEn
 async function openConversation(page: Page) {
   await page.goto('/');
   await expect(page.locator('.timeline-item').first()).toBeVisible();
-  await page.getByText('Welcome to Alloy').click();
+  // Keep each recording independent of prior voice tests and their pending turns.
+  await page.getByRole('button', { name: 'New conversation' }).click();
 
   const mic = page.getByRole('button', { name: 'Start voice input' });
   const textarea = page.locator('.input-row textarea');

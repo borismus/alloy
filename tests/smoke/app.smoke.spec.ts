@@ -223,6 +223,34 @@ test('focus does not reload the conversation or lose scroll position', async ({ 
   expect(state.scrollTop).toBe(before);
 });
 
+test('mobile conversation stays scrollable while content grows', async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name !== 'mobile', 'Uses Chromium touch input');
+  await page.getByText('Focus scroll regression', { exact: true }).click();
+  await expect(page.getByText('Paragraph 20:', { exact: false })).toBeAttached();
+  const messages = page.locator('.messages-container');
+  const top = () => messages.evaluate(el => el.scrollTop);
+  await expect.poll(top).toBeGreaterThan(200);
+  const bottom = await top();
+  const box = (await messages.boundingBox())!;
+  const cdp = await page.context().newCDPSession(page);
+  const x = box.x + box.width / 2;
+  const y = box.y + box.height / 4;
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] });
+  for (let offset = 10; offset <= 160; offset += 10) {
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x, y: y + offset }] });
+  }
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  await expect.poll(top).toBeLessThan(bottom - 50);
+  // Simulate streaming layout growth after the reader has scrolled away.
+  await messages.evaluate(el => {
+    const paragraph = document.createElement('p');
+    paragraph.textContent = 'Additional response text. '.repeat(300);
+    el.appendChild(paragraph);
+  });
+  await messages.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  expect(await top()).toBeLessThan(bottom - 50);
+});
+
 test('resyncs vault changes missed while the watcher was disconnected', async ({ page }, testInfo) => {
   // Regression: the watcher reconnects but never re-reads the vault, so every
   // change made during the gap was lost until a manual reload. Mobile hits this
