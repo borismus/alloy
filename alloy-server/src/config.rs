@@ -32,6 +32,8 @@ pub struct RawConfig {
     #[serde(default)]
     pub serper_api_key: Option<String>,
     #[serde(default)]
+    pub keenable_api_key: Option<String>,
+    #[serde(default)]
     pub soniox_api_key: Option<String>,
 
     #[serde(default)]
@@ -223,6 +225,8 @@ pub struct Config {
     pub default_model: Option<String>,
     pub providers: Vec<ProviderConfig>,
     pub serper_api_key: Option<String>,
+    /// Keenable key for `web_search`; used only when `serper_api_key` is unset.
+    pub keenable_api_key: Option<String>,
     pub soniox_api_key: Option<String>,
     /// Email notifications for scheduled tasks (Resend). `None` when unconfigured.
     pub email: Option<EmailConfig>,
@@ -250,6 +254,7 @@ impl Default for Config {
             default_model: None,
             providers: Vec::new(),
             serper_api_key: None,
+            keenable_api_key: None,
             soniox_api_key: None,
             email: None,
             share_on_network: false,
@@ -458,6 +463,7 @@ impl Config {
             default_model: raw.default_model,
             providers,
             serper_api_key: raw.serper_api_key,
+            keenable_api_key: raw.keenable_api_key,
             soniox_api_key: raw.soniox_api_key,
             email,
             share_on_network: raw.share_on_network.unwrap_or(false),
