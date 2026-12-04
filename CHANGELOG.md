@@ -4,6 +4,13 @@ All notable changes to Alloy are documented here. The release workflow
 publishes the section matching each version tag (e.g. `## 0.3.2`) as the body
 of the corresponding GitHub release, so add a section here before bumping.
 
+## 0.5.13
+
+- Setup preserves an existing `config.yaml`, even when it cannot be read. Settings writes are atomic and preserve concurrent edits made by Alloy on the same machine.
+- When Claude rejects a subscription login, Alloy shows how to reconnect in Settings and identifies affected scheduled task runs.
+- Model search now finds names such as GPT-6.2 when you type `gpt62`.
+- Obsidian conversation previews retain partial reasoning from failed or interrupted replies after subsequent saves.
+
 ## 0.5.12
 
 - **Failing scheduled tasks rise to the top.** A task whose latest run failed
