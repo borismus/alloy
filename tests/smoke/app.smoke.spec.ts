@@ -1,3 +1,5 @@
+import { readFile, unlink, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { test, expect } from '@playwright/test';
 
 // These run against the seeded fixture vault (tests/smoke/fixture-vault) served
@@ -681,10 +683,9 @@ test('memory changed on disk refreshes the open memory view', async ({ page }, t
 });
 
 test('a config.yaml that stops parsing does not forget the vault', async ({ page, request }) => {
-  const read = await request.post('/api/fs/readTextFile', { data: { path: 'config.yaml' } });
-  const original = (await read.json()).content as string;
-  const write = (content: string) =>
-    request.post('/api/fs/writeTextFile', { data: { path: 'config.yaml', content } });
+  const path = join(process.env.ALLOY_SMOKE_VAULT!, 'config.yaml');
+  const original = await readFile(path, 'utf8');
+  const write = (text: string) => writeFile(path, text);
   const savedVault = () => page.evaluate(() => localStorage.getItem('vaultPath'));
   expect(await savedVault()).toBeTruthy();
 
@@ -699,6 +700,15 @@ test('a config.yaml that stops parsing does not forget the vault', async ({ page
     expect(await savedVault()).toBeTruthy();
     await expect(page.locator('.vault-setup')).toHaveCount(0);
     await expect(page.locator('.timeline-item').first()).toBeVisible();
+
+    await page.reload();
+    await expect(page.getByText('Invalid config.yaml', { exact: false })).toBeVisible();
+    await expect(page.locator('.vault-setup')).toHaveCount(0);
+    expect(await savedVault()).toBeTruthy();
+    const content = 'version: 2\nproviders: []\n';
+    expect((await request.post('/api/config', { data: { content } })).status()).toBe(409);
+    expect((await request.post('/api/fs/writeTextFile', { data: { path: 'config.yaml', content } })).status()).toBe(409);
+    expect(await readFile(path, 'utf8')).toBe('version: [half-synced');
   } finally {
     await write(original);
   }
@@ -707,6 +717,34 @@ test('a config.yaml that stops parsing does not forget the vault', async ({ page
   await page.reload();
   await expect(page.locator('.vault-setup')).toHaveCount(0);
   await expect(page.locator('.timeline-item').first()).toBeVisible();
+});
+
+test('setup preserves a config that arrives from sync while the wizard is open', async ({ page }) => {
+  const path = join(process.env.ALLOY_SMOKE_VAULT!, 'config.yaml');
+  const original = await readFile(path, 'utf8');
+  try {
+    await unlink(path);
+    await page.evaluate(() => localStorage.removeItem('vaultPath'));
+    await page.reload();
+    await page.getByRole('button', { name: 'Select Vault Folder' }).click();
+    await page.getByRole('button', { name: /oMLX/ }).click();
+    const existing = 'version: 2\nproviders: []\n# my settings\n';
+    await page.route('**/api/config', async route => {
+      if (route.request().method() === 'POST') await writeFile(path, existing);
+      await route.continue();
+    });
+    const save = page.waitForResponse(response =>
+      response.url().endsWith('/api/config') && response.request().method() === 'POST');
+    await page.getByRole('button', { name: 'Get Started' }).click();
+    expect((await save).status()).toBe(409);
+    expect(await readFile(path, 'utf8')).toBe(existing);
+    await page.reload();
+    await expect.poll(() => page.evaluate(() => localStorage.getItem('vaultPath'))).toBeTruthy();
+    await expect(page.locator('.vault-setup')).toHaveCount(0);
+    expect(await readFile(path, 'utf8')).toBe(existing);
+  } finally {
+    await writeFile(path, original);
+  }
 });
 
 test('a local model keeps its Local tag while its host is unreachable', async ({ page }) => {

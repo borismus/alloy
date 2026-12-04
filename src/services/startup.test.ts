@@ -204,8 +204,8 @@ describe('startup in one request', () => {
     expect(await vault.loadStartup()).toBeNull();
   });
 
-  it('falls back when the request fails', async () => {
+  it('reports a network failure without starting vault setup', async () => {
     stubServer(() => Promise.reject(new TypeError('Failed to fetch')));
-    expect(await vault.loadStartup()).toBeNull();
+    await expect(vault.loadStartup()).rejects.toThrow('Failed to fetch');
   });
 });

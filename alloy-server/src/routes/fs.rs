@@ -58,6 +58,10 @@ async fn write_text_file(
     Json(req): Json<WriteTextReq>,
 ) -> Result<Json<Value>, AppError> {
     let resolved = state.vault.resolve(&req.path)?;
+    // Older setup screens saved config.yaml through this general filesystem API.
+    if resolved == state.vault.root().join("config.yaml") {
+        return Err(AppError::Conflict("Reload Alloy to set up config.yaml safely.".into()));
+    }
     fs::write(&resolved, req.content.as_bytes())
         .await
         .map_err(|_| AppError::Internal(format!("Failed to write: {}", req.path)))?;
@@ -86,6 +90,9 @@ async fn write_file(
     Json(req): Json<WriteBinaryReq>,
 ) -> Result<Json<Value>, AppError> {
     let resolved = state.vault.resolve(&req.path)?;
+    if resolved == state.vault.root().join("config.yaml") {
+        return Err(AppError::Conflict("Use the config API to change config.yaml.".into()));
+    }
     let bytes = B64
         .decode(req.data.as_bytes())
         .map_err(|e| AppError::BadRequest(format!("Invalid base64: {e}")))?;

@@ -7,7 +7,7 @@ import { Button, TextField } from './ui';
 import './VaultSetup.css';
 
 interface VaultSetupProps {
-  onVaultSelected: (path: string, provider: ProviderType, credential: string) => void;
+  onVaultSelected: (path: string, provider: ProviderType, credential: string) => Promise<void>;
   onExistingVault: (path: string) => void;
   onError?: (message: string) => void;
 }
@@ -27,10 +27,10 @@ export function VaultSetup({ onVaultSelected, onExistingVault, onError }: VaultS
     try {
       const path = await vaultService.selectVaultFolder();
       if (path) {
-        // Check if config already has a provider configured
+        // Even a providerless config can contain credentials and other settings.
         const config = await vaultService.loadConfig();
-        if (config && config.providers?.length) {
-          // Vault already has a provider - skip wizard
+        if (config) {
+          // Open the existing vault without replacing its configuration.
           onExistingVault(path);
           return;
         }
@@ -58,10 +58,11 @@ export function VaultSetup({ onVaultSelected, onExistingVault, onError }: VaultS
 
     setIsSubmitting(true);
     try {
-      onVaultSelected(vaultPath, selectedProvider, credential.trim());
+      await onVaultSelected(vaultPath, selectedProvider, credential.trim());
     } catch (error) {
       console.error('Error completing setup:', error);
-      if (onError) onError('Error completing setup. Please try again.');
+      setStep('vault');
+      onError?.(error instanceof Error ? error.message : 'Could not create config.yaml.');
       setIsSubmitting(false);
     }
   };

@@ -12,12 +12,14 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::config::{parse_raw_config, CliAdapter, ProviderKind};
+use crate::config::{
+    create_config, splice_scalar, update_config, validate_config, CliAdapter, ProviderKind,
+};
 use crate::{error::AppError, local, AppState};
 
 pub fn router() -> Router<AppState> {
     Router::new()
-        .route("/api/config", get(get_config))
+        .route("/api/config", get(get_config).post(post_config))
         .route("/api/config/favorites", put(put_favorites))
         .route("/api/config/model-preferences", put(put_model_preferences))
         .route("/api/config/value", put(put_value))
@@ -33,6 +35,7 @@ struct ClientProvider {
     /// Resolved locality (via `local::provider_is_local`) so the SPA doesn't
     /// re-derive it.
     local: bool,
+    needs_login: bool,
 }
 
 /// Config shape the SPA consumes. Provider API keys are omitted (the SPA only
@@ -85,25 +88,20 @@ async fn get_config(State(state): State<AppState>) -> Result<Json<Option<ClientC
 /// The resolved config `/api/config` serves; also part of `/api/startup`.
 pub(crate) async fn client_config(state: &AppState) -> Result<Option<ClientConfig>, AppError> {
     let path = state.vault.resolve("config.yaml")?;
-    if !path.exists() {
-        return Ok(None);
-    }
-    let text = tokio::fs::read_to_string(&path)
-        .await
-        .map_err(|e| AppError::Internal(format!("read config.yaml: {e}")))?;
-    // An obsolete or unparseable config → None, so the SPA shows onboarding
-    // rather than a broken half-state. Startup uses the same parser and reports
-    // its detailed migration error before this endpoint can be served.
-    let raw = match parse_raw_config(&text) {
-        Ok(raw) => raw,
-        Err(_) => return Ok(None),
+    let text = match tokio::fs::read_to_string(&path).await {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(AppError::Internal(format!("Cannot read config.yaml: {e}"))),
     };
+    let raw = validate_config(&text)?;
+    let live = state.live.snapshot();
     let providers = raw
         .providers
         .unwrap_or_default()
         .iter()
         .map(|p| ClientProvider {
             id: p.id.clone(),
+            needs_login: live.providers.needs_login(&p.id),
             kind: kind_str(p.kind),
             adapter: adapter_str(p.adapter),
             local: local::provider_is_local(p),
@@ -144,6 +142,33 @@ pub(crate) async fn client_config(state: &AppState) -> Result<Option<ClientConfi
 }
 
 #[derive(Deserialize)]
+struct CreateReq {
+    content: String,
+}
+
+async fn post_config(
+    State(state): State<AppState>,
+    Json(req): Json<CreateReq>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let path = state.vault.resolve("config.yaml")?;
+    tokio::task::spawn_blocking(move || create_config(&path, &req.content))
+        .await
+        .map_err(anyhow::Error::from)??;
+    Ok(Json(serde_json::json!({})))
+}
+
+async fn edit_config(
+    state: AppState,
+    edit: impl FnOnce(&str) -> String + Send + 'static,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let path = state.vault.resolve("config.yaml")?;
+    tokio::task::spawn_blocking(move || update_config(&path, edit))
+        .await
+        .map_err(anyhow::Error::from)??;
+    Ok(Json(serde_json::json!({})))
+}
+
+#[derive(Deserialize)]
 struct FavoritesReq {
     keys: Vec<String>,
 }
@@ -152,13 +177,10 @@ async fn put_favorites(
     State(state): State<AppState>,
     Json(req): Json<FavoritesReq>,
 ) -> Result<Json<serde_json::Value>, AppError> {
-    let path = state.vault.resolve("config.yaml")?;
-    let existing = tokio::fs::read_to_string(&path).await.unwrap_or_default();
-    let next = splice_favorites_block(&existing, &render_favorites_block(&req.keys));
-    tokio::fs::write(&path, next.as_bytes())
-        .await
-        .map_err(|e| AppError::Internal(format!("write config.yaml: {e}")))?;
-    Ok(Json(serde_json::json!({})))
+    edit_config(state, move |existing| {
+        splice_favorites_block(existing, &render_favorites_block(&req.keys))
+    })
+    .await
 }
 
 #[derive(Deserialize)]
@@ -181,13 +203,10 @@ async fn put_model_preferences(
         ));
     }
 
-    let path = state.vault.resolve("config.yaml")?;
-    let existing = tokio::fs::read_to_string(&path).await.unwrap_or_default();
-    let next = splice_model_preferences(&existing, &req.default_model, &req.favorite_models);
-    tokio::fs::write(&path, next.as_bytes())
-        .await
-        .map_err(|e| AppError::Internal(format!("write config.yaml: {e}")))?;
-    Ok(Json(serde_json::json!({})))
+    edit_config(state, move |existing| {
+        splice_model_preferences(existing, &req.default_model, &req.favorite_models)
+    })
+    .await
 }
 
 #[derive(Deserialize)]
@@ -200,13 +219,10 @@ async fn put_value(
     State(state): State<AppState>,
     Json(req): Json<ValueReq>,
 ) -> Result<Json<serde_json::Value>, AppError> {
-    let path = state.vault.resolve("config.yaml")?;
-    let existing = tokio::fs::read_to_string(&path).await.unwrap_or_default();
-    let next = splice_scalar(&existing, &req.key, &req.value);
-    tokio::fs::write(&path, next.as_bytes())
-        .await
-        .map_err(|e| AppError::Internal(format!("write config.yaml: {e}")))?;
-    Ok(Json(serde_json::json!({})))
+    edit_config(state, move |existing| {
+        splice_scalar(existing, &req.key, &req.value)
+    })
+    .await
 }
 
 // --- Comment-preserving YAML line splices (ported from the SPA's vault.ts) ---
@@ -264,28 +280,83 @@ fn splice_model_preferences(
     splice_favorites_block(&with_default, &render_favorites_block(favorite_models))
 }
 
-/// Replace a top-level `key: value` line, preserving every other line; append
-/// the key if absent.
-fn splice_scalar(existing: &str, key: &str, value: &str) -> String {
-    let line = format!("{key}: {value}");
-    if existing.trim().is_empty() {
-        return format!("{line}\n");
-    }
-    let prefix = format!("{key}:");
-    let mut lines: Vec<String> = existing.split('\n').map(String::from).collect();
-    for l in lines.iter_mut() {
-        if l.starts_with(&prefix) {
-            *l = line.clone();
-            return lines.join("\n");
-        }
-    }
-    let sep = if existing.ends_with('\n') { "" } else { "\n" };
-    format!("{existing}{sep}{line}\n")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn setup_and_settings_preserve_existing_or_unreadable_config() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = crate::embed::build_app_state(dir.path()).await.unwrap();
+        let path = dir.path().join("config.yaml");
+        let initial = "version: 2\nproviders: []\n# custom settings\n";
+        assert!(client_config(&state).await.unwrap().is_none());
+        let setup = || {
+            post_config(
+                State(state.clone()),
+                Json(CreateReq {
+                    content: initial.into(),
+                }),
+            )
+        };
+        let (a, b) = tokio::join!(setup(), setup());
+        assert_ne!(a.is_ok(), b.is_ok());
+        assert!(client_config(&state).await.unwrap().is_some());
+        for existing in [initial, "version: 2\nes.\nscheduledTaskRunner: host\n", ""] {
+            std::fs::write(&path, existing).unwrap();
+            assert!(matches!(setup().await, Err(AppError::Conflict(_))));
+            if existing != initial {
+                assert!(client_config(&state).await.is_err());
+                assert!(put_value(
+                    State(state.clone()),
+                    Json(ValueReq {
+                        key: "externalEditor".into(),
+                        value: "system".into()
+                    })
+                )
+                .await
+                .is_err());
+            }
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), existing);
+        }
+        std::fs::remove_file(&path).unwrap();
+        assert!(
+            put_favorites(State(state), Json(FavoritesReq { keys: vec![] }))
+                .await
+                .is_err()
+        );
+        assert!(!path.exists());
+    }
+
+    #[tokio::test]
+    async fn concurrent_settings_writes_preserve_independent_edits_and_comments() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.yaml");
+        create_config(&path, "version: 2\n# keep this\n").unwrap();
+        let state = crate::embed::build_app_state(dir.path()).await.unwrap();
+        let (a, b) = tokio::join!(
+            put_value(
+                State(state.clone()),
+                Json(ValueReq {
+                    key: "externalEditor".into(),
+                    value: "obsidian".into()
+                })
+            ),
+            put_model_preferences(
+                State(state),
+                Json(ModelPreferencesReq {
+                    default_model: "model/a".into(),
+                    favorite_models: vec!["model/a".into()]
+                })
+            )
+        );
+        assert!(a.is_ok() && b.is_ok());
+        let text = std::fs::read_to_string(path).unwrap();
+        let raw = validate_config(&text).unwrap();
+        assert_eq!(raw.external_editor.as_deref(), Some("obsidian"));
+        assert_eq!(raw.default_model.as_deref(), Some("model/a"));
+        assert!(text.contains("# keep this"));
+    }
 
     #[test]
     fn serializes_v2_provider_kind_and_adapters() {

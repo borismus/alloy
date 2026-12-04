@@ -87,25 +87,10 @@ describe('VaultService', () => {
       );
     });
 
-    it('should create default config.yaml if it does not exist', async () => {
-      const vaultPath = '/test/vault';
-      vi.mocked(fs.exists).mockImplementation(async (p) => {
-        return p !== '/test/vault/config.yaml';
-      });
-      vi.mocked(fs.writeTextFile).mockResolvedValue();
-
-      await vaultService.initializeVault(vaultPath);
-
-      const configCall = vi.mocked(fs.writeTextFile).mock.calls.find(
-        call => call[0] === '/test/vault/config.yaml'
-      );
-      expect(configCall).toBeDefined();
-      expect(configCall![1]).toContain('version: 2');
-      expect(configCall![1]).toContain('providers:');
-      expect(configCall![1]).toContain('defaultModel');
-      expect(configCall![1]).toContain('kind: cli');
-      expect(configCall![1]).toContain('adapter: claude');
-      expect(configCall![1]).toContain('adapter: codex');
+    it('leaves config creation to the setup submission', async () => {
+      vi.mocked(fs.exists).mockResolvedValue(false);
+      await vaultService.initializeVault('/test/vault');
+      expect(fs.writeTextFile).not.toHaveBeenCalledWith('/test/vault/config.yaml', expect.anything());
     });
 
     it('uses server-relative paths (not the absolute vault path) once a vault is bound', async () => {
@@ -183,16 +168,19 @@ describe('VaultService', () => {
       vi.stubGlobal('fetch', fetchMock);
       const result = await vaultService.loadConfig();
       expect(result).toEqual(cfg);
-      expect(fetchMock).toHaveBeenCalledWith(expect.stringContaining('/api/config'));
+      expect(fetchMock).toHaveBeenCalledWith(expect.stringContaining('/api/config'), expect.anything());
       vi.unstubAllGlobals();
     });
 
-    it('should return null when the server responds non-ok', async () => {
+    it('propagates a failed read so setup cannot mistake it for a missing config', async () => {
       vaultService.setVaultPath('/test/vault');
-      vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false }));
-      const result = await vaultService.loadConfig();
-      expect(result).toBeNull();
-      vi.unstubAllGlobals();
+      vi.stubGlobal('fetch', vi.fn(async () => Response.json({ error: 'Invalid config.yaml at line 74' }, { status: 400 })));
+      try {
+        await expect(vaultService.loadConfig()).rejects.toThrow('line 74');
+        await expect(vaultService.loadStartup()).rejects.toThrow('line 74');
+      } finally {
+        vi.unstubAllGlobals();
+      }
     });
   });
 
@@ -287,6 +275,24 @@ describe('VaultService', () => {
         call => (call[0] as string).includes('conv-123') && (call[0] as string).endsWith('.md')
       );
       expect(mdCall).toBeDefined();
+    });
+
+    it('keeps a failed or stopped turn’s reasoning when a later save rebuilds its preview', async () => {
+      vaultService.setVaultPath('/test/vault');
+      vi.mocked(fs.readDir).mockResolvedValue([]);
+      vi.mocked(fs.exists).mockResolvedValue(false);
+      const conversation = createMockConversation({
+        messages: [
+          { role: 'assistant', content: '', error: 'connection lost', partialReasoning: 'Checking fares', timestamp: 'one' },
+          { role: 'assistant', content: '', partialReasoning: 'Stopped here', timestamp: 'two' },
+          { role: 'user', content: 'Continue', timestamp: 'three' },
+        ],
+      });
+      await vaultService.saveConversation(conversation);
+      const preview = vi.mocked(fs.writeTextFile).mock.calls.find(([path]) => String(path).endsWith('.md'))?.[1];
+      expect(preview).toContain('**Error:** connection lost');
+      expect(preview).toContain('> [!note]- Incomplete reasoning\n> Checking fares');
+      expect(preview).toContain('> [!note]- Incomplete reasoning\n> Stopped here');
     });
 
     // Regression: a failed turn is stored as empty content plus `error` (and

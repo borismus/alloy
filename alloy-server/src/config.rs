@@ -875,32 +875,118 @@ mod tests {
     }
 }
 
-/// Persist a change to `shareOnNetwork` back into the user's `config.yaml`.
-/// Re-reads the file as raw YAML (preserving comments and key order is not
-/// guaranteed by serde_yaml; this is a pragmatic "good enough" rewrite), sets
-/// the toggle, writes it back atomically.
-///
-/// If the file doesn't exist, creates a minimal one.
-pub fn write_share_on_network(config_path: &Path, enabled: bool) -> anyhow::Result<()> {
-    use serde_yaml::Value;
+/// Stage a complete, private file on the same filesystem before publishing it.
+fn stage_config(path: &Path, text: &str) -> std::io::Result<tempfile::NamedTempFile> {
+    use std::io::Write;
+    let mut staged = tempfile::NamedTempFile::new_in(path.parent().unwrap_or(Path::new(".")))?;
+    staged.write_all(text.as_bytes())?;
+    staged.as_file().sync_all()?;
+    Ok(staged)
+}
 
-    let mut value: Value = if config_path.exists() {
-        let text = std::fs::read_to_string(config_path)?;
-        if text.trim().is_empty() {
-            Value::Mapping(Default::default())
-        } else {
-            serde_yaml::from_str(&text)?
-        }
-    } else {
-        Value::Mapping(Default::default())
-    };
+pub(crate) fn validate_config(text: &str) -> Result<RawConfig, crate::error::AppError> {
+    parse_raw_config(text).map_err(|error| {
+        // A serde type error can echo the invalid value, including a credential.
+        let detail = match error.downcast_ref::<serde_yaml::Error>() {
+            Some(yaml) => yaml
+                .location()
+                .map(|p| format!(" at line {}, column {}", p.line(), p.column()))
+                .unwrap_or_default(),
+            None => format!(": {error}"),
+        };
+        crate::error::AppError::BadRequest(format!(
+            "Invalid config.yaml{detail}. Check the file and retry."
+        ))
+    })
+}
 
-    let Value::Mapping(ref mut map) = value else {
-        anyhow::bail!("config.yaml is not a YAML mapping");
-    };
-    map.insert(Value::String("shareOnNetwork".into()), Value::Bool(enabled));
-
-    let serialized = serde_yaml::to_string(&value)?;
-    std::fs::write(config_path, serialized)?;
+pub(crate) fn create_config(path: &Path, text: &str) -> Result<(), crate::error::AppError> {
+    validate_config(text)?;
+    stage_config(path, text)?
+        .persist_noclobber(path)
+        .map_err(|e| {
+            if e.error.kind() == std::io::ErrorKind::AlreadyExists {
+                crate::error::AppError::Conflict(
+                    "config.yaml already exists. Reopen your vault to load it.".into(),
+                )
+            } else {
+                e.error.into()
+            }
+        })?;
     Ok(())
+}
+
+/// Serialize Alloy writers across the desktop and standalone processes on the same host.
+/// The lock is outside the synced vault and remains stable across atomic replacements.
+pub(crate) fn update_config(
+    path: &Path,
+    edit: impl FnOnce(&str) -> String,
+) -> Result<(), crate::error::AppError> {
+    use std::fs;
+    let parent = path
+        .parent()
+        .ok_or_else(|| std::io::Error::other("Missing config directory"))?;
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(crate::vault::local_lock_path(parent, "config"))?;
+    fs2::FileExt::lock_exclusive(&lock)?;
+    // Follow an existing config symlink when replacing its target.
+    let target = path.canonicalize()?;
+    let existing = fs::read_to_string(&target)?;
+    validate_config(&existing)?;
+    let next = edit(&existing);
+    if next == existing {
+        return Ok(());
+    }
+    validate_config(&next)?;
+    let permissions = fs::metadata(&target)?.permissions();
+    if permissions.readonly() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "config.yaml is read-only",
+        )
+        .into());
+    }
+    let staged = stage_config(&target, &next)?;
+    staged.as_file().set_permissions(permissions)?;
+    // An editor or sync client can change the file independently of our lock.
+    if path.canonicalize()? != target || fs::read_to_string(&target)? != existing {
+        return Err(crate::error::AppError::Conflict(
+            "config.yaml changed during the save. Reload and try again.".into(),
+        ));
+    }
+    staged.persist(&target).map_err(|e| e.error)?;
+    Ok(())
+}
+
+/// Replace a top-level `key: value` line, preserving every other line; append
+/// the key if absent.
+pub(crate) fn splice_scalar(existing: &str, key: &str, value: &str) -> String {
+    let line = format!("{key}: {value}");
+    if existing.trim().is_empty() {
+        return format!("{line}\n");
+    }
+    let prefix = format!("{key}:");
+    let mut lines: Vec<String> = existing.split('\n').map(String::from).collect();
+    for l in lines.iter_mut() {
+        if l.starts_with(&prefix) {
+            *l = line.clone();
+            return lines.join("\n");
+        }
+    }
+    let sep = if existing.ends_with('\n') { "" } else { "\n" };
+    format!("{existing}{sep}{line}\n")
+}
+
+pub fn write_share_on_network(path: &Path, enabled: bool) -> anyhow::Result<()> {
+    Ok(update_config(path, |text| {
+        splice_scalar(
+            text,
+            "shareOnNetwork",
+            if enabled { "true" } else { "false" },
+        )
+    })?)
 }

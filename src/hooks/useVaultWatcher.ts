@@ -178,7 +178,7 @@ export function useVaultWatcher(
             callbacksRef.current.onMemoryChanged?.();
           }
         } else if (isConfigFile) {
-          if (eventType === 'modify' || eventType === 'create') {
+          if (eventType === 'modify' || eventType === 'create' || eventType === 'rename') {
             callbacksRef.current.onConfigChanged();
           }
         } else if (isNoteFile) {

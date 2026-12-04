@@ -24,6 +24,9 @@ pub enum AppError {
     BadRequest(String),
 
     #[error("{0}")]
+    Conflict(String),
+
+    #[error("{0}")]
     Internal(String),
 }
 
@@ -32,6 +35,7 @@ impl IntoResponse for AppError {
         let status = match &self {
             AppError::NotFound(_) => StatusCode::NOT_FOUND,
             AppError::PathTraversal => StatusCode::FORBIDDEN,
+            AppError::Conflict(_) => StatusCode::CONFLICT,
             AppError::BadRequest(_) => StatusCode::BAD_REQUEST,
             AppError::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
         };

@@ -53,6 +53,11 @@ export interface StartupData {
   skills: VaultSkills;
 }
 
+async function configRequestError(res: Response): Promise<Error> {
+  const body = await res.json().catch(() => null);
+  return new Error(body?.error || `config.yaml request failed (HTTP ${res.status})`);
+}
+
 export class VaultService {
   // Path used as the base for HTTP/IPC API calls. In server mode this is
   // always '/' because the server already owns the vault root; in pre-Phase-2
@@ -129,66 +134,7 @@ export class VaultService {
       })(),
     ]);
 
-    // Create config.yaml if it doesn't exist
-    const configPath = await join(base, 'config.yaml');
-    if (!(await exists(configPath))) {
-      // Create config with commented v2 templates for providers
-      const defaultConfigYaml = `version: 2
-defaultModel: openrouter/anthropic/claude-sonnet-4-6
-
-# All models are configured under providers:. Uncomment and fill in what you use.
-providers:
-  # OpenRouter — one key for Claude, GPT, Gemini, Llama, and more.
-  # - id: openrouter
-  #   kind: openai_compatible
-  #   baseUrl: https://openrouter.ai/api/v1
-  #   apiKey: sk-or-v1-...
-
-  # oMLX or any local OpenAI-compatible server. local: true keeps prompts on
-  # your machine/LAN (padlock badge, may read privateReadOnlyDirs).
-  # - id: mlx
-  #   kind: openai_compatible
-  #   baseUrl: http://localhost:8000/v1
-  #   local: true
-
-  # Your Claude Pro/Max subscription via the Claude Code CLI. Supports images
-  # and scoped Alloy tools; bills your subscription, not API credits. Requires
-  # the \`claude\` binary installed and logged in (run \`claude\` once). The CLI
-  # runs locally but sends prompts/images to Anthropic — treated as cloud.
-  # - id: claude-cli
-  #   kind: cli
-  #   adapter: claude
-  #   command: /opt/homebrew/bin/claude   # only if auto-discovery fails
-  #   oauthToken: sk-ant-oat-...           # from 'claude setup-token' (optional)
-
-  # Your ChatGPT/Codex subscription via the OpenAI Codex CLI. Interactive turns
-  # stream through app-server with images, cancellation, and scoped Alloy tools;
-  # bills your subscription, not API credits. Requires the \`codex\` binary
-  # installed and logged in (run \`codex login\`). Prompts/images go to OpenAI —
-  # treated as cloud.
-  # - id: codex-cli
-  #   kind: cli
-  #   adapter: codex
-  #   command: /opt/homebrew/bin/codex   # only if auto-discovery fails
-
-# API keys for skills
-# serperApiKey: ...
-
-# Speech-to-text (Soniox) for dictation
-# sonioxApiKey: ...
-
-# External services. Email lets scheduled tasks notify you when they run
-# (set \`email: true\` on a task). Only Resend is supported.
-# services:
-#   email:
-#     provider: resend
-#     apiKey: re_...
-#     from: Alloy <alloy@your-domain.com>
-#     to: you@example.com
-`;
-      await writeTextFile(configPath, defaultConfigYaml);
-    }
-
+    // Setup creates config.yaml only after the user chooses a provider.
   }
 
   async getSkillsPath(): Promise<string | null> {
@@ -202,13 +148,9 @@ providers:
    */
   async loadConfig(): Promise<Config | null> {
     if (!this.vaultPath) return null;
-    try {
-      const res = await fetch(`${getApiBase()}/api/config`);
-      if (!res.ok) return null;
-      return (await res.json()) as Config | null;
-    } catch {
-      return null;
-    }
+    const res = await fetch(`${getApiBase()}/api/config`, { headers: getAuthHeadersForApi() });
+    if (!res.ok) throw await configRequestError(res);
+    return (await res.json()) as Config | null;
   }
 
   /**
@@ -217,11 +159,12 @@ providers:
    */
   async updateFavoriteModels(keys: string[]): Promise<void> {
     if (!this.vaultPath) return;
-    await fetch(`${getApiBase()}/api/config/favorites`, {
+    const res = await fetch(`${getApiBase()}/api/config/favorites`, {
       method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
+      headers: getAuthHeadersForApi(),
       body: JSON.stringify({ keys }),
     });
+    if (!res.ok) throw await configRequestError(res);
   }
 
   /**
@@ -232,7 +175,7 @@ providers:
     if (!this.vaultPath) return;
     const res = await fetch(`${getApiBase()}/api/config/model-preferences`, {
       method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
+      headers: getAuthHeadersForApi(),
       body: JSON.stringify({ defaultModel, favoriteModels }),
     });
     if (!res.ok) {
@@ -300,6 +243,7 @@ providers:
         || (m.toolUse?.length ?? 0) > 0
         || (m.subagentResponses?.length ?? 0) > 0
         || !!m.error
+        || !!m.partialReasoning?.trim()
       ),
     );
 
@@ -376,6 +320,14 @@ providers:
               .join('\n');
             if (imageEmbeds) {
               content = content + '\n>\n> ' + imageEmbeds.split('\n').join('\n> ');
+            }
+          }
+
+          if (m.role === 'assistant') {
+            if (m.error) content += '\n\n**Error:** ' + m.error;
+            if (m.partialReasoning?.trim()) {
+              const quoted = m.partialReasoning.trim().split('\n').map(line => `> ${line}`.trimEnd()).join('\n');
+              content += `\n\n> [!note]- Incomplete reasoning\n${quoted}`;
             }
           }
 
@@ -828,13 +780,9 @@ providers:
    */
   async loadStartup(): Promise<StartupData | null> {
     if (!this.vaultPath) return null;
-    let res: Response;
-    try {
-      res = await fetch(`${getApiBase()}/api/startup`);
-    } catch {
-      return null;
-    }
-    if (!res.ok) return null;
+    const res = await fetch(`${getApiBase()}/api/startup`, { headers: getAuthHeadersForApi() });
+    if (res.status === 404) return null;
+    if (!res.ok) throw await configRequestError(res);
     const files = await res.json() as StartupResponse;
     if (!files.complete) return null;
     return {
@@ -1070,21 +1018,13 @@ providers:
     return '';
   }
 
-  async saveRawConfig(content: string): Promise<{ success: boolean; error?: string }> {
-    if (!this.vaultPath) {
-      return { success: false, error: 'No vault path set' };
-    }
-
-    // Validate YAML syntax
-    try {
-      yaml.load(content);
-    } catch (e) {
-      return { success: false, error: `Invalid YAML: ${(e as Error).message}` };
-    }
-
-    const configPath = await join(this.vaultPath, 'config.yaml');
-    await writeTextFile(configPath, content);
-    return { success: true };
+  async createConfig(content: string): Promise<void> {
+    const res = await fetch(`${getApiBase()}/api/config`, {
+      method: 'POST',
+      headers: getAuthHeadersForApi(),
+      body: JSON.stringify({ content }),
+    });
+    if (!res.ok) throw await configRequestError(res);
   }
 
   // Image handling methods

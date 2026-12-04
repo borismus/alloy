@@ -52,6 +52,7 @@ fs2 = "0.4"
 # Render a task's Markdown result into HTML for email notifications.
 pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
 
-[dev-dependencies]
 tempfile = "3"
+
+[dev-dependencies]
 tower = { version = "0.5", features = ["util"] }

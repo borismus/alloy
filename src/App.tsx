@@ -379,9 +379,14 @@ function AppContent() {
     // A file that can't be read yet (a typo, a sync mid-write) is not a reason
     // to act: the server stays on its last good config, and loadVault would take
     // the null as "no vault here" and forget the saved path.
-    if (!(await vaultService.loadConfig())) return;
+    try {
+      if (!(await vaultService.loadConfig())) return;
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : 'Could not read config.yaml', 'error');
+      return;
+    }
     await loadVaultRef.current(vaultPath);
-  }, []);
+  }, [showToast]);
 
   const vaultPath = vaultService.getVaultPath();
 
@@ -893,8 +898,8 @@ function AppContent() {
           completeStreaming,
           stopStreaming,
         }).catch(e => console.error('Failed to reconnect to active streams:', e));
-      } else {
-        localStorage.removeItem('vaultPath');
+      } else if (localStorage.getItem('vaultPath') === path) {
+        throw new Error('config.yaml is missing from your saved vault. Restore the file and retry.');
       }
     } catch (error) {
       console.error('Error loading vault:', error);
@@ -962,7 +967,7 @@ function AppContent() {
     lines.push('', '# API keys for skills', '# serperApiKey: ...', '');
 
     vaultService.setVaultPath(path);
-    await vaultService.saveRawConfig(lines.join('\n'));
+    await vaultService.createConfig(lines.join('\n'));
     await loadVault(path);
   };
 

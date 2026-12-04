@@ -29,7 +29,12 @@ touch "$ROOT/alloy-server/src/routes/static_files.rs"
 
 # Fresh temp copy so the app's writes (watchers, self-writes) never dirty the
 # checked-in fixture and every run starts from an identical state.
-VAULT="$(mktemp -d "${TMPDIR:-/tmp}/alloy-smoke-XXXXXX")"
+if [[ -n "${ALLOY_SMOKE_VAULT:-}" ]]; then
+  VAULT="$ALLOY_SMOKE_VAULT"
+  mkdir -m 700 "$VAULT"  # Must be a fresh directory owned by this run.
+else
+  VAULT="$(mktemp -d "${TMPDIR:-/tmp}/alloy-smoke-XXXXXX")"
+fi
 cp -R "$FIXTURE"/. "$VAULT"/
 
 SERVER_PID=""

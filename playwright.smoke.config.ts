@@ -1,3 +1,6 @@
+import { randomUUID } from 'node:crypto';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { defineConfig, devices } from '@playwright/test';
 
 /**
@@ -11,6 +14,9 @@ import { defineConfig, devices } from '@playwright/test';
  */
 const PORT = process.env.SMOKE_PORT || '4319';
 const baseURL = `http://127.0.0.1:${PORT}`;
+
+// Filesystem tests edit this run's disposable vault like an external sync client.
+const vault = process.env.ALLOY_SMOKE_VAULT ??= join(tmpdir(), `alloy-smoke-${randomUUID()}`);
 
 export default defineConfig({
   testDir: './tests/smoke',
@@ -55,10 +61,10 @@ export default defineConfig({
   webServer: {
     command: 'bash scripts/smoke-server.sh',
     url: baseURL,
-    reuseExistingServer: !process.env.CI,
+    reuseExistingServer: false,
     // Generous: smoke-server.sh may do a cold cargo build on the first CI run,
     // before Swatinem/rust-cache is warm.
     timeout: 600_000,
-    env: { SMOKE_PORT: PORT },
+    env: { SMOKE_PORT: PORT, ALLOY_SMOKE_VAULT: vault },
   },
 });
