@@ -116,6 +116,7 @@ fn resolve_claude_binary(configured: Option<&str>) -> String {
 }
 
 pub struct CliClaudeProvider {
+    login_rejected: std::sync::atomic::AtomicBool,
     /// Path to (or name of) the `claude` binary.
     command: String,
     /// Optional `claude setup-token` value, injected as `CLAUDE_CODE_OAUTH_TOKEN`.
@@ -136,6 +137,7 @@ struct ClaudeModelOption {
 impl CliClaudeProvider {
     pub fn new(cfg: &ProviderConfig) -> Self {
         Self {
+            login_rejected: Default::default(),
             command: resolve_claude_binary(cfg.command.as_deref()),
             oauth_token: cfg.oauth_token.clone().filter(|t| !t.is_empty()),
         }
@@ -529,7 +531,7 @@ impl Provider for CliClaudeProvider {
         let mut stop_reason = "end_turn".to_string();
         let mut input_tokens: u32 = 0;
         let mut output_tokens: u32 = 0;
-        let mut error_msg: Option<String> = None;
+        let mut result_failure = None;
         // Assistant message snapshots repeat already-seen tool_use blocks; only
         // surface each tool call once.
         let mut seen_tool_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -571,16 +573,9 @@ impl Provider for CliClaudeProvider {
                                     }
                                 }
                                 Some("result") => {
-                                    if v.get("is_error").and_then(Value::as_bool).unwrap_or(false) {
-                                        error_msg = Some(auth_failure_message(&v).unwrap_or_else(|| {
-                                            format!(
-                                                "claude CLI: {}",
-                                                v.get("result").and_then(Value::as_str)
-                                                    .unwrap_or("claude CLI reported an error")
-                                            )
-                                        }));
-                                    }
-                                    if let Some(t) = v.get("result").and_then(Value::as_str) {
+                                    if let Some(failure) = result_error(&v) {
+                                        result_failure = Some(failure);
+                                    } else if let Some(t) = v.get("result").and_then(Value::as_str) {
                                         result_text = Some(t.to_string());
                                     }
                                     if let Some(sr) = v.get("stop_reason").and_then(Value::as_str) {
@@ -612,6 +607,13 @@ impl Provider for CliClaudeProvider {
         let status = child.wait().await.ok();
         let cancelled = *cancel.borrow();
 
+        if let Some(error) = result_failure {
+            if error.is::<ClaudeLoginRejected>() {
+                self.login_rejected.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            return Err(error);
+        }
+
         // Final content: prefer the authoritative `result` text; if we never
         // streamed it (no partials), emit it now so the UI isn't left empty.
         if content.is_empty() {
@@ -623,9 +625,6 @@ impl Provider for CliClaudeProvider {
             }
         }
 
-        if let Some(msg) = error_msg {
-            anyhow::bail!("{}", msg);
-        }
         if !cancelled && content.is_empty() {
             let failed = status.map(|s| !s.success()).unwrap_or(true);
             if failed {
@@ -656,12 +655,19 @@ impl Provider for CliClaudeProvider {
             None
         };
 
+        if !cancelled && result_text.is_some() {
+            self.login_rejected.store(false, std::sync::atomic::Ordering::Relaxed);
+        }
         Ok(StreamResult {
             content,
             usage,
             stop_reason,
             tool_calls: Vec::new(),
         })
+    }
+
+    fn needs_login(&self) -> bool {
+        self.login_rejected.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     fn title_model(&self, _conversation_model: &str) -> String {
@@ -745,25 +751,19 @@ fn deliverable_attachments(
     Ok(attachments)
 }
 
-/// An actionable message when a `result` event says the Claude login or token
-/// was rejected, `None` for any other error. Keyed on the CLI's structured
-/// fields (an error result with HTTP status 401, or its "Failed to
-/// authenticate" text) rather than matching "auth" in arbitrary output. The
-/// subscription login expires on its own and the fix is interactive, so the
-/// raw text alone ("OAuth access token is invalid", "OAuth session expired and
-/// could not be refreshed") reads like something a retry might fix.
-fn auth_failure_message(result: &Value) -> Option<String> {
-    let text = result.get("result").and_then(Value::as_str).unwrap_or("");
-    let status_401 = result.get("api_error_status").and_then(Value::as_u64) == Some(401);
-    if !status_401 && !text.starts_with("Failed to authenticate") {
+#[derive(Debug, thiserror::Error)]
+#[error("Claude isn't signed in on this machine. Run `claude` here to sign in again, or run `claude setup-token`, set `oauthToken` on the Claude provider in config.yaml, and restart Alloy.")]
+pub(crate) struct ClaudeLoginRejected;
+
+fn result_error(result: &Value) -> Option<anyhow::Error> {
+    if result.get("is_error").and_then(Value::as_bool) != Some(true) {
         return None;
     }
-    Some(format!(
-        "Claude isn't signed in on this machine: its login or token was rejected ({}). \
-         Run `claude setup-token`, put the new token in config.yaml as `oauthToken` on the \
-         Claude provider, and restart Alloy. (Or run `claude` here to log in again.)",
-        text.trim().trim_end_matches('.')
-    ))
+    let text = result.get("result").and_then(Value::as_str).unwrap_or("claude CLI reported an error");
+    if result.get("api_error_status").and_then(Value::as_u64) == Some(401) || text.starts_with("Failed to authenticate") {
+        return Some(ClaudeLoginRejected.into());
+    }
+    Some(anyhow::anyhow!("claude CLI: {text}"))
 }
 
 /// Pull the system prompt out, flatten the remaining turns into one transcript
@@ -1035,12 +1035,14 @@ mod tests {
         // Real CLI 2.1.288 output for an invalid token.
         let invalid = json!({
             "type": "result", "subtype": "success", "is_error": true,
-            "result": "Failed to authenticate. API Error: 401 OAuth access token is invalid.",
+            "result": "Failed to authenticate. API Error: 401 OAuth access token is invalid: TEST_SECRET_CANARY.",
             "api_error_status": 401
         });
-        let msg = auth_failure_message(&invalid).unwrap();
+        let error = result_error(&invalid).unwrap();
+        assert!(error.is::<ClaudeLoginRejected>());
+        let msg = error.to_string();
         assert!(msg.starts_with("Claude isn't signed in on this machine"), "{msg}");
-        assert!(msg.contains("OAuth access token is invalid"), "{msg}");
+        assert!(!msg.contains("TEST_SECRET_CANARY"));
         assert!(msg.contains("claude setup-token"), "{msg}");
 
         // The expired-session shape seen on the always-on Mac.
@@ -1048,14 +1050,14 @@ mod tests {
             "type": "result", "is_error": true,
             "result": "Failed to authenticate: OAuth session expired and could not be refreshed"
         });
-        assert!(auth_failure_message(&expired).unwrap().contains("session expired"));
+        assert!(result_error(&expired).unwrap().is::<ClaudeLoginRejected>());
 
         // Unrelated failures keep their own message, even ones mentioning auth.
         for other in [
             json!({"type": "result", "is_error": true, "result": "Prompt is too long", "api_error_status": 400}),
             json!({"type": "result", "is_error": true, "result": "The auth tool returned nothing", "api_error_status": 500}),
         ] {
-            assert!(auth_failure_message(&other).is_none(), "{other}");
+            assert!(!result_error(&other).unwrap().is::<ClaudeLoginRejected>(), "{other}");
         }
     }
 

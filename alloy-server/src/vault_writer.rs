@@ -53,6 +53,7 @@ pub struct AssistantWrite {
     /// Present when the turn failed. Persisting this on the same assistant
     /// record as partial content and tool history keeps the failure atomic.
     pub error: Option<String>,
+    pub failure_kind: Option<&'static str>,
     /// Provider-supplied reasoning streamed before a failure or a Stop, kept as
     /// salvage. Only those turns carry it; it is never sent back to a model.
     pub partial_reasoning: Option<String>,
@@ -97,6 +98,9 @@ pub async fn append_assistant_message(vault: &Vault, w: AssistantWrite) -> anyho
     msg.insert(Value::String("content".into()), Value::String(w.content));
     if let Some(error) = w.error {
         msg.insert(Value::String("error".into()), Value::String(error));
+    }
+    if let Some(kind) = w.failure_kind {
+        msg.insert(Value::String("failureKind".into()), Value::String(kind.into()));
     }
     if let Some(reasoning) = w.partial_reasoning {
         msg.insert(
@@ -548,6 +552,7 @@ mod tests {
             assistant_message_id: format!("m-{content}"),
             content: content.into(),
             error: None,
+            failure_kind: None,
             partial_reasoning: None,
             incomplete_reason: None,
             usage: None,
@@ -596,6 +601,7 @@ mod tests {
                 assistant_message_id: "assistant-error".into(),
                 content: "Partial research.".into(),
                 error: Some("model returned no final text".into()),
+                failure_kind: None,
                 partial_reasoning: None,
                 incomplete_reason: None,
                 usage: None,
@@ -668,6 +674,7 @@ mod tests {
                 assistant_message_id: "assistant-partial".into(),
                 content: "Here is what I found.".into(),
                 error: None,
+                failure_kind: None,
                 partial_reasoning: None,
                 incomplete_reason: Some("context_budget".into()),
                 usage: None,

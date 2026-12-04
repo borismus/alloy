@@ -46,6 +46,20 @@ impl Vault {
     }
 }
 
+pub(crate) fn local_lock_path(vault_root: &Path, purpose: &str) -> PathBuf {
+    let identity = vault_root
+        .canonicalize()
+        .unwrap_or_else(|_| vault_root.to_path_buf());
+    // Stable FNV-1a rather than DefaultHasher: production and development
+    // binaries built with different Rust versions must derive the same lock.
+    let mut hash = 0xcbf29ce484222325u64;
+    for byte in identity.to_string_lossy().as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    std::env::temp_dir().join(format!("alloy-{purpose}-{hash:016x}.lock"))
+}
+
 /// Lexical path normalization (no I/O). Resolves `.` and `..` segments so
 /// `vault/../../etc/passwd` collapses before the `starts_with(root)` check.
 /// Done lexically rather than via `canonicalize` so paths to non-existent

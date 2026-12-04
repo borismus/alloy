@@ -62,6 +62,7 @@ interface TaskDetailViewProps {
   availableModels: ModelInfo[];
 
   onRunComplete: () => void;
+  onOpenSettings?: () => void;
   onAskAbout: (task: ScheduledTask) => void;
   onTaskUpdated: (task: ScheduledTask) => void;
   onBack?: () => void;
@@ -132,6 +133,7 @@ export function TaskDetailView({
   task,
   availableModels,
   onRunComplete,
+  onOpenSettings,
   onAskAbout,
   onTaskUpdated,
   onBack,
@@ -402,6 +404,9 @@ export function TaskDetailView({
           <div className="task-failure-banner" role="alert">
             <strong>Latest run failed</strong>
             <span>{latestError}</span>
+            {history[0]?.failureKind === 'provider_login_required' && onOpenSettings && (
+              <Button variant="secondary" size="small" onPress={onOpenSettings}>Open provider settings</Button>
+            )}
           </div>
         )}
 

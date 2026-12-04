@@ -393,6 +393,9 @@ pub trait Provider: Send + Sync {
     /// and `stop_reason` is "tool_use".
     async fn stream(&self, req: StreamRequest) -> anyhow::Result<StreamResult>;
 
+    /// Whether this adapter has observed a rejected login on this host.
+    fn needs_login(&self) -> bool { false }
+
     /// Pick the provider-native model identifier used for title generation.
     /// The input has already had Alloy's configured provider prefix removed.
     /// HTTP-compatible providers normally reuse it; subscription adapters can
@@ -554,6 +557,10 @@ impl ProviderRegistry {
         let id = self.default_id.clone()?;
         let p = self.by_id.get(&id)?.clone();
         Some((id, p))
+    }
+
+    pub fn needs_login(&self, id: &str) -> bool {
+        self.by_id.get(id).is_some_and(|provider| provider.needs_login())
     }
 
     /// All registered providers and their configs (for /api/models aggregation).

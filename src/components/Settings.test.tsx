@@ -29,6 +29,17 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+it('shows one recovery instruction for the affected provider on this server', async () => {
+  vi.mocked(fetch).mockResolvedValueOnce(Response.json({
+    currentHost: 'smusmini',
+    providers: [{ id: 'work-claude', needsLogin: true }, { id: 'other', needsLogin: false }],
+  }));
+  render(<ThemeProvider><Settings onClose={vi.fn()} vaultPath="/" externalEditor="system" onExternalEditorChange={vi.fn()} /></ThemeProvider>);
+  expect(await screen.findByText('work-claude needs a login')).toBeTruthy();
+  expect(screen.getAllByText('claude setup-token')).toHaveLength(1);
+  expect(screen.queryByText('other needs a login')).toBeNull();
+});
+
 it('shows the current Alloy version in Updates', async () => {
   render(
     <ThemeProvider>

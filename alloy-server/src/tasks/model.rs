@@ -87,6 +87,8 @@ pub struct TaskAttempt {
     pub runner: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    #[serde(rename = "failureKind", skip_serializing_if = "Option::is_none")]
+    pub failure_kind: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<Value>,
     /// Thinking the model streamed before a failed run, kept so the failure
@@ -114,6 +116,8 @@ pub struct TaskRunOutcome {
     pub response: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    #[serde(rename = "failureKind", skip_serializing_if = "Option::is_none")]
+    pub failure_kind: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub usage: Option<Value>,
     #[serde(rename = "partialReasoning", skip_serializing_if = "Option::is_none")]

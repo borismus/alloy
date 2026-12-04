@@ -1421,6 +1421,7 @@ function AppContent() {
               // Mobile: viewing a task
               <React.Suspense fallback={<div className="loading">Loading task…</div>}>
                 <TaskDetailView
+                  onOpenSettings={() => setShowSettings(true)}
                   key={selectedTask.id}
                   task={selectedTask}
                   availableModels={availableModels}
@@ -1523,6 +1524,7 @@ function AppContent() {
         {selectedTask ? (
           <React.Suspense fallback={<div className="loading">Loading task…</div>}>
             <TaskDetailView
+              onOpenSettings={() => setShowSettings(true)}
               key={selectedTask.id}
               task={selectedTask}
               availableModels={availableModels}

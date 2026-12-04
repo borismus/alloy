@@ -112,6 +112,7 @@ export interface Message {
   client?: 'mobile' | 'desktop';
   /** Persisted backend failure for an assistant turn. May accompany partial content/tools. */
   error?: string;
+  failureKind?: 'provider_login_required';
   /**
    * Provider-supplied reasoning streamed before the turn failed or was stopped,
    * kept for the record. Only those turns carry it, and it is never sent back
@@ -180,6 +181,7 @@ export interface TaskExecutionOverrides {
 }
 
 export interface TaskAttempt {
+  failureKind?: 'provider_login_required';
   timestamp: string;
   result: 'completed' | 'triggered' | 'skipped' | 'error';
   reasoning: string;

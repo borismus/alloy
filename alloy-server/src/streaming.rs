@@ -68,6 +68,7 @@ pub struct SessionInner {
     /// the session errors so programmatic callers (scheduled tasks, which
     /// persist nothing themselves) can keep it as salvage. Never replayed.
     pub failed_reasoning: Option<String>,
+    pub failure_kind: Option<&'static str>,
     pub started_at_ms: i64,
     pub thinking_duration_ms: Option<u64>,
     pub final_result: Option<StreamResult>,
@@ -237,6 +238,7 @@ impl SessionRegistry {
                 full_content: String::new(),
                 full_thinking: String::new(),
                 failed_reasoning: None,
+                failure_kind: None,
                 started_at_ms: chrono::Utc::now().timestamp_millis(),
                 thinking_duration_ms: None,
                 final_result: None,
@@ -340,6 +342,7 @@ pub fn start_session(
             full_content: String::new(),
             full_thinking: String::new(),
             failed_reasoning: None,
+            failure_kind: None,
             started_at_ms: chrono::Utc::now().timestamp_millis(),
             thinking_duration_ms: None,
             final_result: None,
@@ -394,8 +397,8 @@ async fn run_stream(
     let (provider, upstream_model) = match providers.resolve(&params.model) {
         Ok(r) => r,
         Err(msg) => {
-            let persisted = persist_conversation_error(&session, &vault, &params, &msg).await;
-            mark_error(&session, msg, persisted);
+            let persisted = persist_conversation_error(&session, &vault, &params, &msg, None).await;
+            mark_error(&session, msg, persisted, None);
             return;
         }
     };
@@ -601,6 +604,7 @@ async fn run_stream(
                     assistant_message_id,
                     content: stream_result.content.clone(),
                     error: None,
+                    failure_kind: None,
                     partial_reasoning,
                     incomplete_reason: incomplete_reason(&stream_result.stop_reason),
                     usage: stream_result.usage.clone(),
@@ -686,8 +690,9 @@ async fn run_stream(
             // Persist partial content, tool history, and the error on one
             // assistant record before signalling the client. The backend owns
             // this write; the frontend must not race it with a stale reload.
-            let persisted = persist_conversation_error(&session, &vault, &params, &msg).await;
-            mark_error(&session, msg, persisted);
+            let failure_kind = e.is::<crate::providers::cli_claude::ClaudeLoginRejected>().then_some("provider_login_required");
+            let persisted = persist_conversation_error(&session, &vault, &params, &msg, failure_kind).await;
+            mark_error(&session, msg, persisted, failure_kind);
         }
     }
 }
@@ -881,6 +886,7 @@ async fn persist_conversation_error(
     vault: &Vault,
     params: &StartParams,
     message: &str,
+    failure_kind: Option<&'static str>,
 ) -> bool {
     if params.skip_persist {
         return false;
@@ -909,6 +915,7 @@ async fn persist_conversation_error(
         assistant_message_id,
         content,
         error: Some(message.to_string()),
+        failure_kind,
         partial_reasoning,
         // A failed turn is already labelled by its error; the two markers are
         // mutually exclusive by construction.
@@ -943,7 +950,7 @@ fn incomplete_reason(stop_reason: &str) -> Option<String> {
     }
 }
 
-fn mark_error(session: &Session, msg: String, persisted: bool) {
+fn mark_error(session: &Session, msg: String, persisted: bool, failure_kind: Option<&'static str>) {
     tracing::error!("session error: {}", msg);
     {
         let mut inner = session.inner.lock().unwrap();
@@ -952,6 +959,7 @@ fn mark_error(session: &Session, msg: String, persisted: bool) {
         inner.failed_reasoning = Some(thinking).filter(|t| !t.trim().is_empty());
         inner.error_message = Some(msg.clone());
         inner.error_persisted = persisted;
+        inner.failure_kind = failure_kind;
     }
     let _ = session.tx.send(SessionEvent::Error {
         message: msg,
@@ -1059,6 +1067,7 @@ pub struct SessionOutcome {
 /// `session error: …` text; callers that want the salvage downcast to it.
 #[derive(Debug)]
 pub struct TurnFailed {
+    pub failure_kind: Option<&'static str>,
     pub message: String,
     /// Bounded tail of the thinking streamed before the failure, if any.
     pub partial_reasoning: Option<String>,
@@ -1073,10 +1082,11 @@ impl std::fmt::Display for TurnFailed {
 impl std::error::Error for TurnFailed {}
 
 fn turn_failed(session: &Session, message: String) -> anyhow::Error {
-    let partial_reasoning = session.inner.lock().unwrap().failed_reasoning.clone();
+    let inner = session.inner.lock().unwrap();
     TurnFailed {
         message,
-        partial_reasoning,
+        partial_reasoning: inner.failed_reasoning.clone(),
+        failure_kind: inner.failure_kind,
     }
     .into()
 }
@@ -1609,8 +1619,7 @@ mod tests {
     /// Run one turn against `provider` in a fresh vault, pressing Stop once
     /// its reasoning has arrived if it waits for that. Returns whether the turn
     /// failed, and the conversation's YAML and Markdown preview afterwards.
-    async fn run_failing_turn(provider: FailingThinkingProvider) -> (bool, String, String) {
-        let press_stop = provider.until_stopped;
+    async fn run_failing_turn(provider: Arc<dyn Provider>, press_stop: bool) -> (bool, String, String) {
         let dir = tempfile::tempdir().unwrap();
         let conversations = dir.path().join("conversations");
         std::fs::create_dir(&conversations).unwrap();
@@ -1622,7 +1631,7 @@ mod tests {
         .unwrap();
 
         let vault = Arc::new(Vault::new(dir.path().to_path_buf()).unwrap());
-        let providers = ProviderRegistry::from_test_provider("test", Arc::new(provider));
+        let providers = ProviderRegistry::from_test_provider("test", provider);
         let tools = Arc::new(ToolRegistry::new(
             Arc::new(Config::default()),
             vault.clone(),
@@ -1678,12 +1687,44 @@ mod tests {
         (failed, yaml, md)
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn rejected_claude_login_is_classified_without_persisting_the_raw_cli_result() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let cli = dir.path().join("claude");
+        std::fs::write(&cli, r#"#!/bin/sh
+read input
+echo '{"type":"result","is_error":true,"api_error_status":401,"result":"Failed to authenticate: TEST_SECRET_CANARY"}'
+"#).unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let cfg = serde_json::from_value(serde_json::json!({
+            "id": "test", "kind": "cli", "adapter": "claude", "command": cli
+        })).unwrap();
+        let provider = Arc::new(crate::providers::cli_claude::CliClaudeProvider::new(&cfg));
+        let (failed, yaml, markdown) = run_failing_turn(provider.clone(), false).await;
+        assert!(provider.needs_login());
+        let doc: serde_yaml::Value = serde_yaml::from_str(&yaml).unwrap();
+        let message = &doc["messages"][0];
+        assert!(failed);
+        assert_eq!(message["failureKind"], "provider_login_required");
+        assert_eq!(message["content"], "");
+        assert!(message["error"].as_str().unwrap().contains("claude setup-token"));
+        assert!(!yaml.contains("TEST_SECRET_CANARY") && !markdown.contains("TEST_SECRET_CANARY"));
+        std::fs::write(&cli, r#"#!/bin/sh
+read input
+echo '{"type":"result","is_error":false,"result":"Logged back in"}'
+"#).unwrap();
+        let (failed, _, _) = run_failing_turn(provider.clone(), false).await;
+        assert!(!failed && !provider.needs_login());
+    }
+
     #[tokio::test]
     async fn a_failed_turn_keeps_the_reasoning_it_streamed() {
-        let (failed, yaml, md) = run_failing_turn(FailingThinkingProvider {
+        let (failed, yaml, md) = run_failing_turn(Arc::new(FailingThinkingProvider {
             thinking: "checking the schedule\nthen the budget",
             until_stopped: false,
-        })
+        }), false)
         .await;
 
         assert!(failed);
@@ -1764,10 +1805,10 @@ mod tests {
 
     #[tokio::test]
     async fn a_failed_turn_without_reasoning_records_none() {
-        let (failed, yaml, md) = run_failing_turn(FailingThinkingProvider {
+        let (failed, yaml, md) = run_failing_turn(Arc::new(FailingThinkingProvider {
             thinking: "",
             until_stopped: false,
-        })
+        }), false)
         .await;
 
         assert!(failed);
@@ -1780,10 +1821,10 @@ mod tests {
     async fn a_stopped_turn_keeps_the_reasoning_it_streamed() {
         // A long local-model run stopped early: what it had worked out so far
         // is the point of keeping it.
-        let (failed, yaml, _md) = run_failing_turn(FailingThinkingProvider {
+        let (failed, yaml, _md) = run_failing_turn(Arc::new(FailingThinkingProvider {
             thinking: "weighing the three options",
             until_stopped: true,
-        })
+        }), true)
         .await;
 
         assert!(!failed);

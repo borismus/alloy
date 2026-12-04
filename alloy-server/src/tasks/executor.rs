@@ -156,19 +156,22 @@ pub async fn run(task: &ScheduledTask, state: &AppState) -> TaskRunOutcome {
                     response: session_outcome.content.trim().to_string(),
                     error: None,
                     usage,
+                    failure_kind: None,
                     partial_reasoning: None,
                 }
             }
         }
-        Err(error) => TaskRunOutcome {
-            result: TaskVerdict::Error,
-            response: String::new(),
-            partial_reasoning: error
-                .downcast_ref::<TurnFailed>()
-                .and_then(|failed| failed.partial_reasoning.clone()),
-            error: Some(error.to_string()),
-            usage: None,
-        },
+        Err(error) => {
+            let failed = error.downcast_ref::<TurnFailed>();
+            TaskRunOutcome {
+                result: TaskVerdict::Error,
+                response: String::new(),
+                failure_kind: failed.and_then(|turn| turn.failure_kind).map(str::to_owned),
+                partial_reasoning: failed.and_then(|turn| turn.partial_reasoning.clone()),
+                error: Some(error.to_string()),
+                usage: None,
+            }
+        }
     }
 }
 
@@ -201,6 +204,7 @@ pub fn parse_conditional_response(content: &str, usage: Option<Value>) -> TaskRu
             response: truncate_chars(content.trim(), 4_000),
             error: Some("Model response did not end with the required JSON verdict.".into()),
             usage,
+            failure_kind: None,
             partial_reasoning: None,
         };
     };
@@ -213,6 +217,7 @@ pub fn parse_conditional_response(content: &str, usage: Option<Value>) -> TaskRu
                 response: truncate_chars(content.trim(), 4_000),
                 error: Some(format!("Model returned an invalid JSON verdict: {}", error)),
                 usage,
+                failure_kind: None,
                 partial_reasoning: None,
             };
         }
@@ -225,6 +230,7 @@ pub fn parse_conditional_response(content: &str, usage: Option<Value>) -> TaskRu
                 response: truncate_chars(content.trim(), 4_000),
                 error: Some("Model verdict field `triggered` must be true or false.".into()),
                 usage,
+                failure_kind: None,
                 partial_reasoning: None,
             };
         }
@@ -241,6 +247,7 @@ pub fn parse_conditional_response(content: &str, usage: Option<Value>) -> TaskRu
             },
             error: None,
             usage,
+            failure_kind: None,
             partial_reasoning: None,
         }
     } else {
@@ -253,6 +260,7 @@ pub fn parse_conditional_response(content: &str, usage: Option<Value>) -> TaskRu
                 .to_string(),
             error: None,
             usage,
+            failure_kind: None,
             partial_reasoning: None,
         }
     }
@@ -281,6 +289,7 @@ pub fn apply_outcome(task: &mut ScheduledTask, outcome: &TaskRunOutcome, runner:
                     runner: Some(runner.to_string()),
                     error: None,
                     usage: outcome.usage.clone(),
+                    failure_kind: None,
                     partial_reasoning: None,
                 },
             );
@@ -294,6 +303,7 @@ pub fn apply_outcome(task: &mut ScheduledTask, outcome: &TaskRunOutcome, runner:
                 runner: Some(runner.to_string()),
                 error: None,
                 usage: outcome.usage.clone(),
+                failure_kind: None,
                 partial_reasoning: None,
             },
         ),
@@ -306,6 +316,7 @@ pub fn apply_outcome(task: &mut ScheduledTask, outcome: &TaskRunOutcome, runner:
                 runner: Some(runner.to_string()),
                 error: outcome.error.clone(),
                 usage: outcome.usage.clone(),
+                failure_kind: outcome.failure_kind.clone(),
                 partial_reasoning: outcome.partial_reasoning.clone(),
             },
         ),
@@ -482,6 +493,7 @@ mod tests {
             response: "Daily report".into(),
             error: None,
             usage: None,
+            failure_kind: None,
             partial_reasoning: None,
         };
         assert_eq!(outcome.result, TaskVerdict::Completed);
@@ -498,6 +510,7 @@ mod tests {
                     response: "Useful result".into(),
                     error: None,
                     usage: None,
+                    failure_kind: None,
                     partial_reasoning: None,
                 },
                 "legomenon",
@@ -519,6 +532,7 @@ mod tests {
             response: String::new(),
             error: Some("model used tools but returned no final text".into()),
             usage: None,
+            failure_kind: None,
             partial_reasoning: Some(thinking.into()),
         };
         let mut value = task(false);
@@ -545,6 +559,7 @@ mod tests {
                 response: "Condition not met".into(),
                 error: None,
                 usage: None,
+                failure_kind: None,
                 partial_reasoning: None,
             },
             "smusmini",

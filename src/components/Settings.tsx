@@ -36,6 +36,7 @@ async function tauriInvoke<T>(cmd: string, args?: Record<string, unknown>): Prom
 }
 
 interface SchedulerStatus {
+  providers?: { id: string; needsLogin?: boolean }[];
   scheduledTaskRunner?: string;
   currentHost?: string;
   schedulerActive?: boolean;
@@ -213,6 +214,16 @@ export function Settings({ onClose, vaultPath, externalEditor, onExternalEditorC
           </div>
           </>
           )}
+
+          {schedulerStatus?.providers?.filter(provider => provider.needsLogin).map(provider => (
+            <div className="settings-section" key={provider.id}>
+              <h3>{provider.id} needs a login</h3>
+              <p className="settings-description">
+                Run <code>claude</code> on {schedulerStatus.currentHost} to sign in again.
+                For a configured token, run <code>claude setup-token</code>, update <code>oauthToken</code> in config.yaml, and restart Alloy.
+              </p>
+            </div>
+          ))}
 
           {schedulerStatus?.currentHost && (
             <div className="settings-section">

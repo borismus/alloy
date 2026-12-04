@@ -91,6 +91,19 @@ describe('TaskDetailView failure state', () => {
       .toBeTruthy();
   });
 
+  it('opens provider settings from a classified login failure', async () => {
+    const failed: ScheduledTask = { ...task, history: [{ ...task.history![0], failureKind: 'provider_login_required' }] };
+    const openSettings = vi.fn();
+    render(
+      <TaskProvider tasks={[failed]}>
+        <TaskDetailView task={failed} availableModels={[]} onRunComplete={vi.fn()} onAskAbout={vi.fn()}
+          onTaskUpdated={vi.fn()} onOpenSettings={openSettings} />
+      </TaskProvider>
+    );
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Open provider settings' }));
+    expect(openSettings).toHaveBeenCalledOnce();
+  });
+
   it('lets a failed run show the reasoning the model streamed before failing', async () => {
     const failed: ScheduledTask = {
       ...task,

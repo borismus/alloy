@@ -3,7 +3,7 @@
 use std::{
     collections::HashSet,
     fs::{File, OpenOptions},
-    path::{Path, PathBuf},
+    path::Path,
     str::FromStr,
     sync::{Arc, Mutex},
     time::Duration,
@@ -355,7 +355,7 @@ async fn maybe_email_result(
     };
     let idempotency_key = format!("task-{}-{}-{}", kind_key, task.id, occurrence);
 
-    let streak = failure_streak(task);
+    let streak = failure_streak(task, outcome.failure_kind.as_deref());
     let still_failing = match (kind, &streak) {
         (TaskEmailKind::Error, Some(streak)) => Some(crate::notify::FailureStreak {
             runs: streak.runs,
@@ -392,7 +392,7 @@ fn email_kind(
             Some(TaskEmailKind::Result)
         }
         TaskVerdict::Error => {
-            let runs = failure_streak(task).map_or(1, |streak| streak.runs);
+            let runs = failure_streak(task, outcome.failure_kind.as_deref()).map_or(1, |streak| streak.runs);
             FAILURE_ALERT_RUNS
                 .contains(&runs)
                 .then_some(TaskEmailKind::Error)
@@ -418,13 +418,13 @@ struct PriorFailures {
 /// The error streak the current (failed) run continues, read from `task`'s
 /// history as it was before this run. `None` when the previous run did not
 /// fail, so the current failure starts a new streak.
-fn failure_streak(task: &ScheduledTask) -> Option<PriorFailures> {
+fn failure_streak(task: &ScheduledTask, kind: Option<&str>) -> Option<PriorFailures> {
     use crate::tasks::model::TaskVerdict;
 
     let history = task.history.as_deref().unwrap_or_default();
     let prior = history
         .iter()
-        .take_while(|attempt| attempt.result == TaskVerdict::Error)
+        .take_while(|attempt| attempt.result == TaskVerdict::Error && attempt.failure_kind.as_deref() == kind)
         .count();
     (prior > 0).then(|| PriorFailures {
         runs: prior + 1,
@@ -537,6 +537,7 @@ async fn recover_interrupted_in(
                     runner: Some(host.to_string()),
                     error: Some(INTERRUPTED_ERROR.to_string()),
                     usage: None,
+                    failure_kind: None,
                     partial_reasoning: None,
                 },
             );
@@ -589,20 +590,6 @@ impl SchedulerHandle {
         }
     }
 
-    fn lock_path(vault_root: &Path) -> PathBuf {
-        let identity = vault_root
-            .canonicalize()
-            .unwrap_or_else(|_| vault_root.to_path_buf());
-        // Stable FNV-1a rather than DefaultHasher: production and development
-        // binaries built with different Rust versions must derive the same lock.
-        let mut hash = 0xcbf29ce484222325u64;
-        for byte in identity.to_string_lossy().as_bytes() {
-            hash ^= u64::from(*byte);
-            hash = hash.wrapping_mul(0x100000001b3);
-        }
-        std::env::temp_dir().join(format!("alloy-scheduler-{hash:016x}.lock"))
-    }
-
     /// Hold an OS-local, per-vault advisory lock for the lifetime of this
     /// scheduler. The shared runner hostname prevents cross-machine races; this
     /// lock prevents a production and development Alloy on the same host from
@@ -612,7 +599,7 @@ impl SchedulerHandle {
         if slot.is_some() {
             return Ok(true);
         }
-        let path = Self::lock_path(vault_root);
+        let path = crate::vault::local_lock_path(vault_root, "scheduler");
         let file = OpenOptions::new()
             .create(true)
             .read(true)
@@ -842,6 +829,7 @@ mod tests {
             response: String::new(),
             error: Some("boom".into()),
             usage: None,
+            failure_kind: None,
             partial_reasoning: None,
         };
         executor::apply_outcome(&mut value, &failed, "smusmini");
@@ -943,6 +931,7 @@ mod tests {
             response: response.into(),
             error: error.map(str::to_string),
             usage: None,
+            failure_kind: None,
             partial_reasoning: None,
         };
 
@@ -973,6 +962,7 @@ mod tests {
             runner: Some("legomenon".into()),
             error: Some("still unavailable".into()),
             usage: None,
+            failure_kind: None,
             partial_reasoning: None,
         }]);
         assert_eq!(
@@ -984,6 +974,12 @@ mod tests {
             "continuing error streak must not spam"
         );
 
+        let mut login = outcome(TaskVerdict::Error, "", Some("Claude needs a login"));
+        login.failure_kind = Some("provider_login_required".into());
+        assert_eq!(email_kind(&value, &login), Some(TaskEmailKind::Error));
+        value.history.as_mut().unwrap()[0].failure_kind = login.failure_kind.clone();
+        assert_eq!(email_kind(&value, &login), None);
+
         // Reminders on the 3rd and 7th failure in a row, then silence.
         let error_at = |timestamp: &str| TaskAttempt {
             timestamp: timestamp.into(),
@@ -992,6 +988,7 @@ mod tests {
             runner: Some("smusmini".into()),
             error: Some("connection closed".into()),
             usage: None,
+            failure_kind: None,
             partial_reasoning: None,
         };
         let alerts: Vec<usize> = (1..=10)
@@ -1019,7 +1016,7 @@ mod tests {
             error_at("2026-07-16T11:00:00Z"),
         ]);
         assert_eq!(
-            failure_streak(&streaking),
+            failure_streak(&streaking, None),
             Some(PriorFailures {
                 runs: 3,
                 since: "2026-07-18T11:00:00Z".into()
