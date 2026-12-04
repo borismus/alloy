@@ -1,0 +1,6 @@
+{
+  "version": "0.5.13",
+  "notes": "See release notes on GitHub",
+  "pub_date": "2026-12-04T05:59:15Z",
+  "platforms": { "darwin-aarch64": { "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUV0cxWU9LRXFaYURsVVZDaXBXZFVXYXpEejhWY014UUxjalA5aTY3VVlrTlJTb2tCYzNZNXdLSVF1dlhYcjBZTVVUdE5aUG1YZW81Yjh2UHNKdjNTVkZNNkxoTEJCZFFNPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2MzYzODIzCWZpbGU6QWxsb3kuYXBwLnRhci5negpHdkpqbnRlZk9UbUl2WmxuYnRvRDFHMkJlamc2TUR6QW0vOTZRSFYyWjFZOHowQkFZN0JKZnY2dVBFYVh2b3diL2REYlJxSWlMQ0hJb2xKZ3o0RzlBUT09Cg==", "url": "https://borismus.github.io/alloy/Alloy-aarch64.app.tar.gz" }, "darwin-x86_64": { "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUV0cxWU9LRXFaYUhkaldMakJXNW10aVdORHBzbE9RaGpkcnZlSGVlcXhuT1Q4OVhza0w1NUVHUndKTnI1WkNJL29kSUU3VDB1ck9LSDh0THY5dWM5Z0hUdUd4Z21rL3dzPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2MzYzOTI3CWZpbGU6QWxsb3kuYXBwLnRhci5negpPelAyckVrbmtOMkUyWlBFWk1KYjNYMHlMZk1ic1FwYzRtRzVFK3JJNllxWVcyaTR6RnpNNjY4a3plYXZmejg0bnBLeE1DVVBTcm8xUzFMUGU5emVEUT09Cg==", "url": "https://borismus.github.io/alloy/Alloy-x86_64.app.tar.gz" } }
+}
