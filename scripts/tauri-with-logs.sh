@@ -13,6 +13,11 @@ if [[ "${1:-}" == "dev" ]]; then
   export ALLOY_EMBED_PORT="${ALLOY_EMBED_PORT:-3041}"
 fi
 
+# Drop object files from discarded incremental sessions, which macOS debug
+# builds otherwise accumulate at about a gigabyte a day.
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+node "$ROOT/scripts/prune-rust-target.mjs" "$ROOT/src-tauri/target" "$ROOT/alloy-server/target" || true
+
 # Start each run with a fresh log + a header marking the invocation.
 {
   echo "=== tauri $* @ $(date) ==="

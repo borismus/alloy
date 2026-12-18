@@ -33,14 +33,18 @@ fi
 
 cd "$(dirname "$0")/../alloy-server"
 RUN=(cargo run --bin alloy-serve -- --vault "$VAULT" --host 127.0.0.1 --port "$PORT")
+# Before each (re)build, drop object files from discarded incremental sessions,
+# which macOS debug builds otherwise accumulate at about a gigabyte a day.
+PRUNE=(node ../scripts/prune-rust-target.mjs target)
 
 # Prefer cargo-watch for Rust live-reload; fall back to a plain run so the
 # backend ALWAYS comes up (a missing cargo-watch must not leave Vite with no
 # server — that just yields a flood of /api ECONNREFUSED).
 if command -v cargo-watch >/dev/null 2>&1; then
-  exec cargo watch -s "$(printf '%q ' "${RUN[@]}")"
+  exec cargo watch -s "$(printf '%q ' "${PRUNE[@]}"); $(printf '%q ' "${RUN[@]}")"
 else
   echo "warning: cargo-watch not found — running the backend WITHOUT live-reload." >&2
   echo "  for auto-rebuild on Rust changes: cargo install cargo-watch" >&2
+  "${PRUNE[@]}" || true
   exec "${RUN[@]}"
 fi
