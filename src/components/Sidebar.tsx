@@ -472,10 +472,12 @@ export const Sidebar = forwardRef<SidebarHandle, SidebarProps>(function Sidebar(
 
   // Render only the visible slice once the list gets long.
   const windowingEnabled = filteredItems.length > WINDOW_THRESHOLD;
+  const itemKeys = useMemo(() => filteredItems.map(item => item.id), [filteredItems]);
   const { startIndex, endIndex, topPadding, bottomPadding } = useWindowedList({
     containerRef,
     itemCount: filteredItems.length,
     enabled: windowingEnabled,
+    keys: itemKeys,
   });
   const visibleItems = useMemo(
     () => (windowingEnabled ? filteredItems.slice(startIndex, endIndex) : filteredItems),

@@ -225,4 +225,65 @@ describe('useWindowedList', () => {
     expect(topPadding).toBeLessThanOrEqual(el.scrollTop);
     expect(renderedBottom).toBeGreaterThanOrEqual(el.scrollTop + VIEWPORT);
   });
+
+  // Regression: on mobile Safari, scrolling search results (where only some
+  // rows carry a snippet) raced ahead of the finger. The top spacer was
+  // rows × one estimated height, so each row leaving the window was replaced
+  // by a different height than its own, and the content jumped by the
+  // difference. Chromium's scroll anchoring hides that; Safari does not.
+  it('keeps a row in place while the window moves past rows of other heights', async () => {
+    const pitchOf = (i: number) => (i % 3 === 0 ? 140 : 80);
+    let renderedStart = 0;
+    let renderedEnd = 0;
+    const listeners = new Map<string, () => void>();
+    const el = {
+      scrollTop: 0,
+      clientHeight: VIEWPORT,
+      addEventListener: (t: string, fn: () => void) => listeners.set(t, fn),
+      removeEventListener: (t: string) => listeners.delete(t),
+      querySelectorAll: () => {
+        const rows = [];
+        let top = 0;
+        for (let i = renderedStart; i < renderedEnd; i++) {
+          const rowTop = top;
+          rows.push({ offsetHeight: pitchOf(i) - 8, style: {}, getBoundingClientRect: () => ({ top: rowTop }) });
+          top += pitchOf(i);
+        }
+        return rows as unknown as NodeListOf<HTMLElement>;
+      },
+    };
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const ref = { current: el as any };
+    const { result, rerender } = renderHook(() => {
+      const r = useWindowedList({ containerRef: ref, itemCount: 1000, enabled: true });
+      renderedStart = r.startIndex;
+      renderedEnd = r.endIndex;
+      return r;
+    });
+    await settle();
+    rerender();
+
+    // Where row j sits in the scrolled content: the spacer plus the real
+    // heights of the rendered rows above it.
+    const contentTop = (j: number) => {
+      const { startIndex, topPadding } = result.current;
+      let y = topPadding;
+      for (let i = startIndex; i < j; i++) y += pitchOf(i);
+      return y;
+    };
+
+    let moved = 0;
+    for (let top = 200; top <= 8000; top += 200) {
+      const tracked = result.current.startIndex + 10;
+      const before = contentTop(tracked);
+      el.scrollTop = top;
+      listeners.get('scroll')?.();
+      await settle();
+      rerender();
+      expect(result.current.startIndex).toBeLessThanOrEqual(tracked);
+      if (Math.abs(contentTop(tracked) - before) > 1) moved++;
+    }
+    expect(result.current.startIndex).toBeGreaterThan(50);
+    expect(moved).toBe(0);
+  });
 });
