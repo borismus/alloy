@@ -4,6 +4,12 @@ All notable changes to Alloy are documented here. The release workflow
 publishes the section matching each version tag (e.g. `## 0.3.2`) as the body
 of the corresponding GitHub release, so add a section here before bumping.
 
+## 0.5.14
+
+- **Attach any text file.** Conversations now take `.txt`, `.csv`, `.json`, `.yaml`, code and other text files, not just Markdown. Their contents go into the message, so every model can read them, and the saved copy keeps its own extension.
+- **Search results scroll smoothly on mobile.** Swiping through search results on iPhone no longer races ahead of your finger. The long sidebar list now keeps rows exactly where they are as it scrolls.
+- **No more `.md` copies of conversations.** Alloy no longer writes a rendered Markdown preview beside each conversation's YAML. Existing previews are left alone, and are removed when their conversation is renamed or deleted.
+
 ## 0.5.13
 
 - Setup preserves an existing `config.yaml`, even when it cannot be read. Settings writes are atomic and preserve concurrent edits made by Alloy on the same machine.
