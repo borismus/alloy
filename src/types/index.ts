@@ -32,7 +32,7 @@ export function getModelIdFromModel(modelString: string): string {
 export interface Attachment {
   type: 'image' | 'file';
   path: string;          // Relative path: attachments/{convId}-img-001.png or {convId}-file-001.pdf
-  mimeType: string;      // image/png, image/jpeg, image/webp, application/pdf, text/markdown
+  mimeType: string;      // image/png, image/jpeg, image/webp, application/pdf, or a text type (inlined)
   name?: string;         // Original filename (files only)
 }
 

@@ -50,13 +50,32 @@ pub struct WireAttachment {
     pub path: String,
     #[serde(rename = "mimeType", default)]
     pub mime_type: String,
-    /// Original filename, shown to the model for PDFs and Markdown files.
+    /// Original filename, shown to the model for PDFs and text files.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
 }
 
 pub const PDF_MIME: &str = "application/pdf";
-const MARKDOWN_MIME: &str = "text/markdown";
+
+/// Textual types the composer may report that are not under text/. Mirrors
+/// `TEXT_APPLICATION_MIMES` in src/utils/attachments.ts.
+const TEXT_APPLICATION_MIMES: &[&str] = &[
+    "application/json",
+    "application/x-ndjson",
+    "application/xml",
+    "application/yaml",
+    "application/x-yaml",
+    "application/toml",
+    "application/sql",
+    "application/javascript",
+    "application/x-sh",
+];
+
+/// A text attachment (Markdown, CSV, plain text, code): inlined into the
+/// message, so every model can read it.
+fn is_text_mime(mime: &str) -> bool {
+    mime.starts_with("text/") || TEXT_APPLICATION_MIMES.contains(&mime)
+}
 
 /// A decoded binary attachment (image or PDF) ready to embed in a provider
 /// request as base64. PDFs are sent as-is to providers that read them natively
@@ -210,8 +229,8 @@ async fn resolve_user_message(vault: Option<&Vault>, m: &WireMessage) -> ChatMes
                     continue;
                 }
             };
-            if att.mime_type == MARKDOWN_MIME {
-                let name = att.name.as_deref().unwrap_or("attachment.md");
+            if is_text_mime(&att.mime_type) {
+                let name = att.name.as_deref().unwrap_or("attachment.txt");
                 content.push_str(&format!(
                     "\n\n<file name=\"{}\">\n{}\n</file>",
                     name,
@@ -775,6 +794,47 @@ mod tests {
             unreachable!()
         };
         assert!(attachments.is_empty());
+    }
+
+    #[tokio::test]
+    async fn inlines_csv_json_and_code_but_not_images() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("conversations/attachments");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("c-file-001.csv"), "name,qty\napples,3\n").unwrap();
+        std::fs::write(dir.join("c-file-002.json"), "{\"ok\": true}").unwrap();
+        std::fs::write(dir.join("c-file-003.py"), "print('hi')\n").unwrap();
+        std::fs::write(dir.join("c-img-001.png"), b"\x89PNG").unwrap();
+        let vault = Vault::new(temp.path().to_path_buf()).unwrap();
+        let attachment = |path: &str, mime: &str, name: &str| WireAttachment {
+            path: path.into(),
+            mime_type: mime.into(),
+            name: Some(name.into()),
+        };
+        let wire = WireMessage {
+            id: None,
+            role: "user".into(),
+            content: "compare".into(),
+            attachments: vec![
+                attachment("attachments/c-file-001.csv", "text/csv", "stock.csv"),
+                attachment("attachments/c-file-002.json", "application/json", "flags.json"),
+                attachment("attachments/c-file-003.py", "text/x-python", "hello.py"),
+                attachment("attachments/c-img-001.png", "image/png", "shot.png"),
+            ],
+            sent_at: None,
+        };
+        let chat = wire_to_chat(&[wire], None, Some(&vault)).await;
+        let ChatMessage::User { content, attachments } = &chat[0] else {
+            panic!("expected user turn");
+        };
+        assert_eq!(
+            content,
+            "compare\n\n<file name=\"stock.csv\">\nname,qty\napples,3\n</file>\
+             \n\n<file name=\"flags.json\">\n{\"ok\": true}\n</file>\
+             \n\n<file name=\"hello.py\">\nprint('hi')\n</file>"
+        );
+        assert_eq!(attachments.len(), 1);
+        assert_eq!(attachments[0].mime_type, "image/png");
     }
 
     fn openrouter_only() -> ProviderRegistry {

@@ -84,7 +84,7 @@ async fn scan_dir(dir: &Path, kind: &str, query: &str, hits: &mut Vec<SearchHit>
 
     while let Ok(Some(entry)) = entries.next_entry().await {
         let name = entry.file_name().to_string_lossy().into_owned();
-        // Conversations also have generated .md previews; skip them so a match
+        // Builds before 0.5.14 wrote .md previews beside conversations; skip them so a match
         // isn't reported twice for the same conversation.
         let is_match_candidate = if kind == "conversation" {
             name.ends_with(".yaml")

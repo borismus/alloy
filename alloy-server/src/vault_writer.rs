@@ -134,11 +134,6 @@ pub async fn append_assistant_message(vault: &Vault, w: AssistantWrite) -> anyho
     let yaml = serde_yaml::to_string(&conversation)?;
     write_atomic(&file_path, &yaml).await?;
 
-    // Also write the markdown preview that the SPA reads in some views.
-    let md = render_markdown_preview(&conversation);
-    let md_path = file_path.with_extension("md");
-    let _ = write_atomic(&md_path, &md).await;
-
     tracing::info!(
         "vault_writer: appended assistant message to {}",
         file_path.file_name().unwrap_or_default().to_string_lossy()
@@ -218,12 +213,9 @@ pub async fn update_title(vault: &Vault, conversation_id: &str, new_title: &str)
     let yaml = serde_yaml::to_string(&conversation)?;
     write_atomic(&new_path, &yaml).await?;
 
-    let md = render_markdown_preview(&conversation);
-    let md_path = new_path.with_extension("md");
-    let _ = write_atomic(&md_path, &md).await;
-
     if new_path != file_path {
         let _ = fs::remove_file(&file_path).await;
+        // Builds before 0.5.14 wrote a Markdown preview beside each conversation.
         let _ = fs::remove_file(file_path.with_extension("md")).await;
     }
 
@@ -323,7 +315,6 @@ pub async fn record_proposal_decision(
         Value::String(decision.to_string()),
     );
     write_atomic(&path, &serde_yaml::to_string(&conversation)?).await?;
-    let _ = write_atomic(&path.with_extension("md"), &render_markdown_preview(&conversation)).await;
     Ok(())
 }
 
@@ -378,97 +369,6 @@ fn generate_slug(title: &str) -> String {
     }
     let trimmed = slug.trim_matches('-');
     trimmed.chars().take(50).collect()
-}
-
-/// Human wording for an `incompleteReason` code in the generated preview. The
-/// SPA renders its own copy; unknown codes are skipped rather than guessed at.
-fn incomplete_note(reason: &str) -> Option<&'static str> {
-    match reason {
-        "context_budget" => Some(
-            "Stopped early: this turn reached the model's context limit, so the answer uses \
-             only the material gathered before that point.",
-        ),
-        "output_limit" => Some(
-            "Cut off: the model reached its maximum reply length, so this answer stops \
-             mid-thought.",
-        ),
-        "iteration_limit" => Some(
-            "Stopped early: this turn reached Alloy's tool-use safety limit, so the answer \
-             uses only the material gathered before that point.",
-        ),
-        _ => None,
-    }
-}
-
-fn render_markdown_preview(c: &Conversation) -> String {
-    let frontmatter = {
-        let mut m = serde_yaml::Mapping::new();
-        m.insert(Value::String("id".into()), Value::String(c.id.clone()));
-        m.insert(Value::String("created".into()), Value::String(c.created.clone()));
-        m.insert(Value::String("updated".into()), Value::String(c.updated.clone()));
-        m.insert(Value::String("model".into()), Value::String(c.model.clone()));
-        if let Some(t) = &c.title {
-            m.insert(Value::String("title".into()), Value::String(t.clone()));
-        }
-        serde_yaml::to_string(&Value::Mapping(m)).unwrap_or_default()
-    };
-
-    let assistant_name = &c.model;
-    let body = c
-        .messages
-        .iter()
-        .filter_map(|v| {
-            let m = v.as_mapping()?;
-            let role = m.get(Value::String("role".into()))?.as_str()?;
-            if role == "log" || role == "compacted" {
-                return None;
-            }
-            let content = m.get(Value::String("content".into()))?.as_str().unwrap_or("");
-            let error = m
-                .get(Value::String("error".into()))
-                .and_then(Value::as_str);
-            let label = if role == "user" {
-                "You".to_string()
-            } else {
-                assistant_name.clone()
-            };
-            let mut rendered = match error {
-                Some(error) if content.trim().is_empty() => format!("**Error:** {}", error),
-                Some(error) => format!("{}\n\n**Error:** {}", content, error),
-                None => content.to_string(),
-            };
-            // A collapsed Obsidian callout, so the salvage stays out of the way.
-            if let Some(reasoning) = m
-                .get(Value::String("partialReasoning".into()))
-                .and_then(Value::as_str)
-                .filter(|r| !r.trim().is_empty())
-            {
-                let quoted = reasoning
-                    .trim()
-                    .lines()
-                    .map(|line| format!("> {}", line).trim_end().to_string())
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                rendered = format!(
-                    "{}\n\n> [!note]- Incomplete reasoning\n{}",
-                    rendered, quoted
-                );
-            }
-            // The preview is read in Obsidian, where there is no UI to carry the
-            // badge — so an answer built on partial work has to say so here.
-            if let Some(note) = m
-                .get(Value::String("incompleteReason".into()))
-                .and_then(Value::as_str)
-                .and_then(incomplete_note)
-            {
-                rendered = format!("{}\n\n_{}_", rendered, note);
-            }
-            Some(format!("### {}\n\n{}", label, rendered))
-        })
-        .collect::<Vec<_>>()
-        .join("\n\n---\n\n");
-
-    format!("---\n{}---\n\n{}\n", frontmatter, body)
 }
 
 #[cfg(test)]
@@ -635,26 +535,21 @@ mod tests {
             Some("Partial research.")
         );
 
-        let preview = fs::read_to_string(path.with_extension("md")).await.unwrap();
-        assert!(preview.contains("Partial research."));
-        assert!(preview.contains("**Error:** model returned no final text"));
-
-        // The temp file used for the atomic rename must not survive the write,
-        // or the vault would accumulate junk beside every conversation.
+        // Only the YAML: the temp file used for the atomic rename must not
+        // survive the write, and no Markdown preview is written beside it.
         let mut entries = fs::read_dir(&conversations).await.unwrap();
         let mut names = Vec::new();
         while let Some(entry) = entries.next_entry().await.unwrap() {
             names.push(entry.file_name().to_string_lossy().into_owned());
         }
         names.sort();
-        assert_eq!(names, vec!["conv-error.md", "conv-error.yaml"]);
+        assert_eq!(names, vec!["conv-error.yaml"]);
     }
 
     /// A turn cut short by its context budget is a real answer, so it is stored
-    /// as content plus a marker — never as an error — and the Obsidian preview
-    /// has to carry the caveat too, since it has no UI to show a badge.
+    /// as content plus a marker — never as an error.
     #[tokio::test]
-    async fn an_answer_cut_short_is_labelled_in_both_the_yaml_and_the_preview() {
+    async fn an_answer_cut_short_is_labelled_in_the_yaml() {
         let temp = tempfile::tempdir().unwrap();
         let conversations = temp.path().join("conversations");
         fs::create_dir_all(&conversations).await.unwrap();
@@ -696,20 +591,6 @@ mod tests {
             Some("context_budget")
         );
         assert!(!message.contains_key(Value::String("error".into())));
-
-        let preview = fs::read_to_string(path.with_extension("md")).await.unwrap();
-        assert!(preview.contains("Here is what I found."));
-        assert!(preview.contains("Stopped early"), "got: {preview}");
-        assert!(!preview.contains("**Error:**"));
-    }
-
-    /// An unrecognized code must not invent wording in the preview.
-    #[test]
-    fn unknown_incomplete_codes_are_not_guessed_at() {
-        assert!(incomplete_note("context_budget").is_some());
-        assert!(incomplete_note("output_limit").is_some());
-        assert!(incomplete_note("iteration_limit").is_some());
-        assert!(incomplete_note("something_new").is_none());
     }
 }
 

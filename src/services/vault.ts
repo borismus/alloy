@@ -265,7 +265,7 @@ export class VaultService {
     // Check if there's an existing file with a different name (title changed)
     const existingFile = await this.findConversationFile(conversation.id);
     if (existingFile && existingFile !== newFilePath) {
-      // Remove old yaml and md files
+      // Remove the old yaml, and any .md preview an older build wrote beside it
       await remove(existingFile);
       const oldMdFile = existingFile.replace(/\.yaml$/, '.md');
       if (await exists(oldMdFile)) {
@@ -274,70 +274,6 @@ export class VaultService {
     }
 
     await writeTextFile(newFilePath, yaml.dump(conversationToSave));
-
-    // Generate markdown preview for Obsidian
-    await this.writeMarkdownPreview(conversationToSave as unknown as Conversation);
-  }
-
-  private async writeMarkdownPreview(conversation: Conversation): Promise<void> {
-    if (!this.vaultPath) return;
-
-    const conversationsPath = await join(this.vaultPath, 'conversations');
-    const baseFilename = this.generateFilename(conversation.id, conversation.title).replace(/\.yaml$/, '');
-    const mdFilename = `${baseFilename}.md`;
-    const yamlFilename = `${baseFilename}.yaml`;
-    const mdFilePath = await join(conversationsPath, mdFilename);
-
-    const frontmatterData: Record<string, unknown> = {
-      id: conversation.id,
-      created: conversation.created,
-      updated: conversation.updated,
-      model: conversation.model,
-      title: conversation.title,
-    };
-
-    const frontmatter = yaml.dump(frontmatterData);
-
-    // Standard single-model conversation
-    const assistantName = conversation.model;  // Already in "provider/model" format
-    const messages = conversation.messages
-        .filter(m => m.role !== 'log')
-        .map(m => {
-          const role = m.role === 'user' ? 'You' : assistantName;
-          let content = m.content
-            .split('\n')
-            .map((line, i) => i === 0 ? `> [${role}] ${line}` : `> ${line}`)
-            .join('\n');
-
-          // Add attachment embeds for Obsidian (images, PDFs, and Markdown all embed)
-          if (m.attachments?.length) {
-            const imageEmbeds = m.attachments
-              .map(a => {
-                // Convert attachments/convid-img-001.png to ![[convid-img-001.png]]
-                const filename = a.path.split('/').pop();
-                return `![[${filename}]]`;
-              })
-              .join('\n');
-            if (imageEmbeds) {
-              content = content + '\n>\n> ' + imageEmbeds.split('\n').join('\n> ');
-            }
-          }
-
-          if (m.role === 'assistant') {
-            if (m.error) content += '\n\n**Error:** ' + m.error;
-            if (m.partialReasoning?.trim()) {
-              const quoted = m.partialReasoning.trim().split('\n').map(line => `> ${line}`.trimEnd()).join('\n');
-              content += `\n\n> [!note]- Incomplete reasoning\n${quoted}`;
-            }
-          }
-
-          return content;
-        })
-        .join('\n\n');
-
-    const content = `---\n${frontmatter}---\n\n<!-- Auto-generated preview. Edits will be overwritten. Source: ${yamlFilename} -->\n\n${messages}\n`;
-
-    await writeTextFile(mdFilePath, content);
   }
 
   async loadConversations(): Promise<Conversation[]> {
@@ -1066,9 +1002,14 @@ export class VaultService {
     }
 
     const isImage = mimeType.startsWith('image/');
+    // Text files keep their own extension (.csv, .txt, .py), so the saved copy
+    // opens as what it is.
+    const ownExtension = name.includes('.') ? name.split('.').pop()!.toLowerCase() : '';
     const extension = isImage
       ? (mimeType.split('/')[1] === 'jpeg' ? 'jpg' : mimeType.split('/')[1] || 'png')
-      : (mimeType === 'application/pdf' ? 'pdf' : 'md');
+      : mimeType === 'application/pdf'
+        ? 'pdf'
+        : /^[a-z0-9]{1,10}$/.test(ownExtension) ? ownExtension : (mimeType === 'text/markdown' ? 'md' : 'txt');
     const filename = await this.getNextAttachmentFilename(conversationId, isImage ? 'img' : 'file', extension);
     const filePath = await join(attachmentsPath, filename);
 

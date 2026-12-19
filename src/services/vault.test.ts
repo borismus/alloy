@@ -49,6 +49,23 @@ describe('VaultService', () => {
     });
   });
 
+  describe('saveAttachment', () => {
+    it('keeps a text file\'s own extension, so the saved copy opens as what it is', async () => {
+      vaultService.setVaultPath('/test/vault');
+      vi.mocked(fs.exists).mockResolvedValue(true);
+      vi.mocked(fs.readDir).mockResolvedValue([]);
+      vi.mocked(fs.writeFile).mockResolvedValue();
+      const save = (mime: string, name: string) =>
+        vaultService.saveAttachment('conv-1', new Uint8Array([1]), mime, name);
+
+      expect((await save('text/csv', 'Stock.CSV')).path).toMatch(/^attachments\/conv-1-file-\d{3}\.csv$/);
+      expect((await save('text/markdown', 'notes.md')).path).toMatch(/\.md$/);
+      expect((await save('text/plain', 'README')).path).toMatch(/\.txt$/);
+      expect((await save('application/pdf', 'paper.pdf')).path).toMatch(/\.pdf$/);
+      expect(await save('text/csv', 'Stock.CSV')).toMatchObject({ type: 'file', mimeType: 'text/csv', name: 'Stock.CSV' });
+    });
+  });
+
   describe('initializeVault', () => {
     it('should create conversations directory if it does not exist', async () => {
       const vaultPath = '/test/vault';
@@ -270,14 +287,14 @@ describe('VaultService', () => {
       );
       expect(yamlCall).toBeDefined();
 
-      // Verify markdown preview was also written
+      // Only the YAML: no Markdown preview is written beside it.
       const mdCall = vi.mocked(fs.writeTextFile).mock.calls.find(
-        call => (call[0] as string).includes('conv-123') && (call[0] as string).endsWith('.md')
+        call => (call[0] as string).endsWith('.md')
       );
-      expect(mdCall).toBeDefined();
+      expect(mdCall).toBeUndefined();
     });
 
-    it('keeps a failed or stopped turn’s reasoning when a later save rebuilds its preview', async () => {
+    it('keeps a failed or stopped turn’s reasoning when the conversation is saved again', async () => {
       vaultService.setVaultPath('/test/vault');
       vi.mocked(fs.readDir).mockResolvedValue([]);
       vi.mocked(fs.exists).mockResolvedValue(false);
@@ -289,10 +306,10 @@ describe('VaultService', () => {
         ],
       });
       await vaultService.saveConversation(conversation);
-      const preview = vi.mocked(fs.writeTextFile).mock.calls.find(([path]) => String(path).endsWith('.md'))?.[1];
-      expect(preview).toContain('**Error:** connection lost');
-      expect(preview).toContain('> [!note]- Incomplete reasoning\n> Checking fares');
-      expect(preview).toContain('> [!note]- Incomplete reasoning\n> Stopped here');
+      const saved = vi.mocked(fs.writeTextFile).mock.calls.find(([path]) => String(path).endsWith('.yaml'))?.[1];
+      expect(saved).toContain('error: connection lost');
+      expect(saved).toContain('partialReasoning: Checking fares');
+      expect(saved).toContain('partialReasoning: Stopped here');
     });
 
     // Regression: a failed turn is stored as empty content plus `error` (and

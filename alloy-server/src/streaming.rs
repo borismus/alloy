@@ -1618,8 +1618,8 @@ mod tests {
 
     /// Run one turn against `provider` in a fresh vault, pressing Stop once
     /// its reasoning has arrived if it waits for that. Returns whether the turn
-    /// failed, and the conversation's YAML and Markdown preview afterwards.
-    async fn run_failing_turn(provider: Arc<dyn Provider>, press_stop: bool) -> (bool, String, String) {
+    /// failed, and the conversation's YAML afterwards.
+    async fn run_failing_turn(provider: Arc<dyn Provider>, press_stop: bool) -> (bool, String) {
         let dir = tempfile::tempdir().unwrap();
         let conversations = dir.path().join("conversations");
         std::fs::create_dir(&conversations).unwrap();
@@ -1683,8 +1683,9 @@ mod tests {
         }
         let failed = status() == SessionStatus::Error;
         let yaml = std::fs::read_to_string(&conversation_path).unwrap();
-        let md = std::fs::read_to_string(conversation_path.with_extension("md")).unwrap();
-        (failed, yaml, md)
+        // Only the YAML is written: no Markdown preview beside it.
+        assert!(!conversation_path.with_extension("md").exists());
+        (failed, yaml)
     }
 
     #[cfg(unix)]
@@ -1702,7 +1703,7 @@ echo '{"type":"result","is_error":true,"api_error_status":401,"result":"Failed t
             "id": "test", "kind": "cli", "adapter": "claude", "command": cli
         })).unwrap();
         let provider = Arc::new(crate::providers::cli_claude::CliClaudeProvider::new(&cfg));
-        let (failed, yaml, markdown) = run_failing_turn(provider.clone(), false).await;
+        let (failed, yaml) = run_failing_turn(provider.clone(), false).await;
         assert!(provider.needs_login());
         let doc: serde_yaml::Value = serde_yaml::from_str(&yaml).unwrap();
         let message = &doc["messages"][0];
@@ -1710,18 +1711,18 @@ echo '{"type":"result","is_error":true,"api_error_status":401,"result":"Failed t
         assert_eq!(message["failureKind"], "provider_login_required");
         assert_eq!(message["content"], "");
         assert!(message["error"].as_str().unwrap().contains("claude setup-token"));
-        assert!(!yaml.contains("TEST_SECRET_CANARY") && !markdown.contains("TEST_SECRET_CANARY"));
+        assert!(!yaml.contains("TEST_SECRET_CANARY"));
         std::fs::write(&cli, r#"#!/bin/sh
 read input
 echo '{"type":"result","is_error":false,"result":"Logged back in"}'
 "#).unwrap();
-        let (failed, _, _) = run_failing_turn(provider.clone(), false).await;
+        let (failed, _) = run_failing_turn(provider.clone(), false).await;
         assert!(!failed && !provider.needs_login());
     }
 
     #[tokio::test]
     async fn a_failed_turn_keeps_the_reasoning_it_streamed() {
-        let (failed, yaml, md) = run_failing_turn(Arc::new(FailingThinkingProvider {
+        let (failed, yaml) = run_failing_turn(Arc::new(FailingThinkingProvider {
             thinking: "checking the schedule\nthen the budget",
             until_stopped: false,
         }), false)
@@ -1740,12 +1741,6 @@ echo '{"type":"result","is_error":false,"result":"Logged back in"}'
         assert_eq!(
             message["partialReasoning"],
             "checking the schedule\nthen the budget"
-        );
-        assert!(
-            md.contains(
-                "> [!note]- Incomplete reasoning\n> checking the schedule\n> then the budget"
-            ),
-            "got:\n{md}"
         );
     }
 
@@ -1805,7 +1800,7 @@ echo '{"type":"result","is_error":false,"result":"Logged back in"}'
 
     #[tokio::test]
     async fn a_failed_turn_without_reasoning_records_none() {
-        let (failed, yaml, md) = run_failing_turn(Arc::new(FailingThinkingProvider {
+        let (failed, yaml) = run_failing_turn(Arc::new(FailingThinkingProvider {
             thinking: "",
             until_stopped: false,
         }), false)
@@ -1814,14 +1809,13 @@ echo '{"type":"result","is_error":false,"result":"Logged back in"}'
         assert!(failed);
         assert!(yaml.contains("partial answer"));
         assert!(!yaml.contains("partialReasoning"), "got:\n{yaml}");
-        assert!(!md.contains("Incomplete reasoning"), "got:\n{md}");
     }
 
     #[tokio::test]
     async fn a_stopped_turn_keeps_the_reasoning_it_streamed() {
         // A long local-model run stopped early: what it had worked out so far
         // is the point of keeping it.
-        let (failed, yaml, _md) = run_failing_turn(Arc::new(FailingThinkingProvider {
+        let (failed, yaml) = run_failing_turn(Arc::new(FailingThinkingProvider {
             thinking: "weighing the three options",
             until_stopped: true,
         }), true)

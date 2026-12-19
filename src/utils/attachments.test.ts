@@ -16,9 +16,20 @@ describe('attachmentMimeType', () => {
     expect(attachmentMimeType({ type: '', name: 'photo.jpeg' })).toBe('image/jpeg');
   });
 
-  it('rejects unsupported files', () => {
+  it('accepts text files of any kind, by MIME type or extension', () => {
+    expect(attachmentMimeType({ type: 'text/plain', name: 'a.txt' })).toBe('text/plain');
+    expect(attachmentMimeType({ type: 'text/csv', name: 'a.csv' })).toBe('text/csv');
+    expect(attachmentMimeType({ type: 'text/x-python', name: 'a.py' })).toBe('text/x-python');
+    expect(attachmentMimeType({ type: 'application/json', name: 'a.json' })).toBe('application/json');
+    expect(attachmentMimeType({ type: '', name: 'data.CSV' })).toBe('text/csv');
+    expect(attachmentMimeType({ type: '', name: 'config.yml' })).toBe('text/plain');
+    expect(attachmentMimeType({ type: 'application/octet-stream', name: 'main.rs' })).toBe('text/plain');
+  });
+
+  it('rejects binary files it cannot inline or send', () => {
     expect(attachmentMimeType({ type: 'application/zip', name: 'a.zip' })).toBeNull();
-    expect(attachmentMimeType({ type: 'text/plain', name: 'a.txt' })).toBeNull();
+    expect(attachmentMimeType({ type: '', name: 'report.docx' })).toBeNull();
+    expect(attachmentMimeType({ type: '', name: 'noextension' })).toBeNull();
   });
 });
 
@@ -33,8 +44,10 @@ describe('modelAcceptsAttachment', () => {
     expect(modelAcceptsAttachment(model({ supportsPdfs: true }), 'application/pdf')).toBe(true);
   });
 
-  it('always accepts Markdown', () => {
+  it('always accepts text files, which are inlined', () => {
     expect(modelAcceptsAttachment(model({ supportsImages: false }), 'text/markdown')).toBe(true);
+    expect(modelAcceptsAttachment(model(), 'text/csv')).toBe(true);
+    expect(modelAcceptsAttachment(model(), 'application/json')).toBe(true);
   });
 });
 

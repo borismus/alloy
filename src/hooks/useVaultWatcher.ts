@@ -146,8 +146,13 @@ export function useVaultWatcher(
           filePath.endsWith('.yaml');
         const isSkillFile = filePath.includes('/skills/');
 
-        // Skip .md files in conversations (auto-generated previews)
-        if (filePath.includes('/conversations/') && filePath.endsWith('.md')) {
+        // Skip .md files in conversations (previews written by builds before
+        // 0.5.14), and attachments, which keep their own extension and may
+        // themselves be .yaml.
+        if (
+          filePath.includes('/conversations/attachments/')
+          || (filePath.includes('/conversations/') && filePath.endsWith('.md'))
+        ) {
           continue;
         }
 

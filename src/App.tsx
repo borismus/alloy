@@ -1173,14 +1173,11 @@ function AppContent() {
         const oldFilePath = await vaultService.getConversationFilePath(oldId);
         if (oldFilePath) {
           markSelfWrite(oldFilePath);
-          // Also mark the old .md file
-          markSelfWrite(oldFilePath.replace(/\.yaml$/, '.md'));
         }
         // Mark the new file path that will be created
         const newFilename = vaultService.generateFilename(oldId, newTitle);
         const newFilePath = `${vaultPathForRename}/conversations/${newFilename}`;
         markSelfWrite(newFilePath);
-        markSelfWrite(newFilePath.replace(/\.yaml$/, '.md'));
       }
       const updatedConversation = await vaultService.renameConversation(oldId, newTitle);
       if (updatedConversation) {
@@ -1207,7 +1204,6 @@ function AppContent() {
         const filePath = await vaultService.getConversationFilePath(id);
         if (filePath) {
           markSelfWrite(filePath);
-          markSelfWrite(filePath.replace(/\.yaml$/, '.md'));
         }
       }
       const deleted = await vaultService.deleteConversation(id);
