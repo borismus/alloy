@@ -1,6 +1,6 @@
 [package]
 name = "Alloy"
-version = "0.5.13"
+version = "0.5.14"
 description = "Own your AI conversations"
 authors = ["Boris Smus"]
 edition = "2021"
