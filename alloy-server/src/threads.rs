@@ -509,7 +509,7 @@ fn read_header(file: &std::path::Path) -> Option<Header> {
 
 /// Models a thread may use: the calling conversation's, the default, and the
 /// user's favorites.
-async fn allowed_models(registry: &ToolRegistry, parent_model: &str) -> Vec<String> {
+pub async fn allowed_models(registry: &ToolRegistry, parent_model: &str) -> Vec<String> {
     let mut models = vec![parent_model.to_string()];
     models.extend(registry.config.default_model.clone());
     // Favorites are read fresh: the server's config snapshot leaves them out,
@@ -519,7 +519,41 @@ async fn allowed_models(registry: &ToolRegistry, parent_model: &str) -> Vec<Stri
             models.extend(raw.favorite_models.unwrap_or_default());
         }
     }
+    let mut seen = HashSet::new();
+    models.retain(|m| seen.insert(m.clone()));
     models
+}
+
+/// The `model` parameter's description for one turn: the ids it may name,
+/// each marked local or cloud. A model can't pick a model it isn't told about
+/// (asked for "a Claude session", a local model started another local one).
+pub fn model_choices(config: &crate::config::Config, parent_model: &str, allowed: &[String]) -> String {
+    let list = allowed
+        .iter()
+        .map(|m| {
+            let place = if crate::local::model_is_local(config, m) { "local" } else { "cloud" };
+            let current = if m == parent_model { ", this conversation's model" } else { "" };
+            format!("`{m}` ({place}{current})")
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "Optional exact provider/model id for the thread. Omit it to use this conversation's \
+         model, `{parent_model}`. When the user names a model or family (Claude, GPT, Gemini, \
+         Qwen...), pass the matching id from this list, which is the only one allowed: {list}."
+    )
+}
+
+/// The tools a chat turn may use, with `spawn_thread`'s model choices filled in.
+pub async fn chat_tools(registry: &ToolRegistry, parent_model: &str) -> Vec<crate::types::ToolDefinition> {
+    let allowed = allowed_models(registry, parent_model).await;
+    let mut tools = crate::types::builtin_tools();
+    if let Some(spawn) = tools.iter_mut().find(|t| t.name == "spawn_thread") {
+        if let Some(model) = spawn.input_schema.properties.get_mut("model") {
+            model.description = model_choices(&registry.config, parent_model, &allowed);
+        }
+    }
+    tools
 }
 
 /// The `spawn_thread` tool.
@@ -1023,6 +1057,22 @@ mod tests {
         // What it read was private, and its summary went to the parent.
         assert_eq!(h.conversation(&from_local)["private"].as_bool(), Some(true));
         assert_eq!(h.conversation("parent")["private"].as_bool(), Some(true));
+    }
+
+    /// Asked for "a Claude session", a local model started another local one:
+    /// the tool never said which ids it could pick. Now each turn is told.
+    #[tokio::test]
+    async fn a_chat_is_told_which_models_a_thread_may_use() {
+        let h = harness(Script::Answer("done"), TIMEOUT);
+        let tools = chat_tools(&h.tools, "mlx/q").await;
+        let spawn = tools.iter().find(|t| t.name == "spawn_thread").unwrap();
+        let choices = &spawn.input_schema.properties["model"].description;
+        assert!(choices.contains("`mlx/q` (local, this conversation's model)"), "{choices}");
+        assert!(choices.contains("`cloud/favorite` (cloud)"), "{choices}");
+        assert_eq!(choices.matches("`mlx/q`").count(), 2, "once in the list, once as the default to omit: {choices}");
+        assert!(!choices.contains("expensive"), "{choices}");
+        // Everything else is the ordinary catalog.
+        assert_eq!(tools.len(), crate::types::builtin_tools().len());
     }
 
     #[test]

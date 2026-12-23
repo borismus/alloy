@@ -143,16 +143,24 @@ impl Session {
 }
 
 /// The tools offered to a turn. `spawn_thread` only where the turn may start
-/// threads: an ordinary chat, not a thread itself or a scheduled task.
-pub(crate) fn tools_for_stream(provider_supports_tools: bool, can_spawn_threads: bool) -> Vec<ToolDefinition> {
+/// threads (an ordinary chat, not a thread itself or a scheduled task), with
+/// the models it may choose spelled out for the caller's model.
+pub(crate) async fn tools_for_stream(
+    provider_supports_tools: bool,
+    registry: &ToolRegistry,
+    thread: Option<&crate::threads::ThreadCaller>,
+) -> Vec<ToolDefinition> {
     if !provider_supports_tools {
         return Vec::new();
     }
-    let mut tools = crate::types::builtin_tools();
-    if !can_spawn_threads {
-        tools.retain(|tool| tool.name != "spawn_thread");
+    match thread {
+        Some(caller) => crate::threads::chat_tools(registry, &caller.parent_model).await,
+        None => {
+            let mut tools = crate::types::builtin_tools();
+            tools.retain(|tool| tool.name != "spawn_thread");
+            tools
+        }
     }
-    tools
 }
 
 fn append_bounded_thinking(buffer: &mut String, delta: &str) {
@@ -557,11 +565,13 @@ async fn run_stream(
     if !params.skip_persist && conversation_is_private(&vault, &params.conversation_id).await {
         private_read.store(true, std::sync::atomic::Ordering::Relaxed);
     }
+    let offered_tools =
+        tools_for_stream(provider.supports_tools(&upstream_model), &tools, thread.as_ref()).await;
     let loop_req = LoopRequest {
         provider: provider.clone(),
         model: upstream_model.clone(),
         messages,
-        tools: tools_for_stream(provider.supports_tools(&upstream_model), thread.is_some()),
+        tools: offered_tools,
         delta_tx,
         cancel: cancel.clone(),
         retry_connect: params.retry_connect,
@@ -1295,18 +1305,20 @@ mod tests {
         }
     }
 
-    #[test]
-    fn only_turns_that_may_start_threads_are_offered_spawn_thread() {
-        let chat = tools_for_stream(true, true);
-        assert!(chat.iter().any(|tool| tool.name == "spawn_thread"));
-        assert!(chat.iter().any(|tool| tool.name == "read_file"));
-
-        let thread = tools_for_stream(true, false);
+    #[tokio::test]
+    async fn turns_that_may_not_start_threads_get_every_other_tool() {
+        let dir = tempfile::tempdir().unwrap();
+        let registry = ToolRegistry::new(
+            Arc::new(Config::default()),
+            Arc::new(Vault::new(dir.path().to_path_buf()).unwrap()),
+            ProviderRegistry::from_configs(&[]),
+            Arc::new(SkillRegistry::new()),
+        );
+        let thread = tools_for_stream(true, &registry, None).await;
         assert!(!thread.iter().any(|tool| tool.name == "spawn_thread"));
         assert!(thread.iter().any(|tool| tool.name == "read_file"));
-
         assert!(!crate::types::builtin_tools().iter().any(|tool| tool.name == "spawn_subagent"));
-        assert!(tools_for_stream(false, true).is_empty());
+        assert!(tools_for_stream(false, &registry, None).await.is_empty());
     }
 
     #[test]

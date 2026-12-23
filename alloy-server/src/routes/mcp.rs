@@ -65,8 +65,9 @@ async fn handle(
         "tools/list" => {
             // The same set the tool loop would offer this session: a thread
             // gets every tool but `spawn_thread`.
-            let can_spawn_threads = authorize(&state.sessions, &q).is_some_and(|ctx| ctx.thread.is_some());
-            rpc_ok(id, json!({ "tools": tool_list(can_spawn_threads) }))
+            let thread = authorize(&state.sessions, &q).and_then(|ctx| ctx.thread);
+            let live = state.live.snapshot();
+            rpc_ok(id, json!({ "tools": tool_list(&live.tools, thread.as_ref()).await }))
         }
         "tools/call" => {
             // Authenticate this session before doing any work.
@@ -157,8 +158,12 @@ fn authorize(sessions: &SessionRegistry, q: &McpQuery) -> Option<ToolContext> {
 }
 
 /// Map the session's tools to MCP tool descriptors (`inputSchema`, camelCase).
-fn tool_list(can_spawn_threads: bool) -> Vec<Value> {
-    crate::streaming::tools_for_stream(true, can_spawn_threads)
+async fn tool_list(
+    registry: &ToolRegistry,
+    thread: Option<&crate::threads::ThreadCaller>,
+) -> Vec<Value> {
+    crate::streaming::tools_for_stream(true, registry, thread)
+        .await
         .into_iter()
         .map(|t| {
             json!({
@@ -280,20 +285,16 @@ mod tests {
         assert_eq!(r2["protocolVersion"], DEFAULT_PROTOCOL);
     }
 
-    #[test]
-    fn tool_list_exposes_builtins_as_mcp_schemas() {
-        let tools = tool_list(true);
-        assert_eq!(tools.len(), crate::types::builtin_tools().len());
-        // A thread's Claude Code run gets the same Alloy tools, read_file
-        // included, but cannot start threads of its own.
-        let thread_tools = tool_list(false);
-        let names = |list: &[Value]| -> Vec<String> {
-            list.iter().filter_map(|t| t["name"].as_str().map(str::to_string)).collect()
-        };
-        assert!(names(&tools).contains(&"spawn_thread".to_string()));
-        assert!(!names(&thread_tools).contains(&"spawn_thread".to_string()));
-        assert!(names(&thread_tools).contains(&"read_file".to_string()));
-        assert_eq!(thread_tools.len(), tools.len() - 1);
+    #[tokio::test]
+    async fn tool_list_exposes_builtins_as_mcp_schemas() {
+        let dir = tempfile::tempdir().unwrap();
+        let registry = registry_over(dir.path());
+        let tools = tool_list(&registry, None).await;
+        // A thread's Claude Code run gets Alloy's tools, read_file included,
+        // but cannot start threads of its own. (A chat's list, with
+        // spawn_thread, is covered in `crate::threads`.)
+        assert_eq!(tools.len(), crate::types::builtin_tools().len() - 1);
+        assert!(!tools.iter().any(|t| t["name"] == "spawn_thread"));
         // Every entry has the MCP shape: name, description, camelCase inputSchema.
         for t in &tools {
             assert!(t.get("name").and_then(Value::as_str).is_some());
