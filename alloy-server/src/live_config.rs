@@ -220,6 +220,16 @@ mod tests {
             std::fs::write(self.dir.path().join("config.yaml"), config).unwrap();
         }
 
+        /// What `reload` announces, and nothing else. The server's file
+        /// watcher shares the vault channel, and on Linux it delivers the test's
+        /// own write to config.yaml before the test looks; on macOS that event
+        /// arrives later, which hid this from local runs.
+        fn announcements(&mut self) -> broadcast::Receiver<Value> {
+            let (tx, rx) = broadcast::channel(16);
+            self.state.watcher = crate::routes::watch::WatcherChannel(tx);
+            rx
+        }
+
         fn serper_key(&self) -> Option<String> {
             self.state.live.snapshot().config.serper_api_key.clone()
         }
@@ -267,8 +277,8 @@ mod tests {
 
     #[tokio::test]
     async fn a_file_that_cannot_be_applied_leaves_the_last_good_config_running() {
-        let fixture = Fixture::new(BASE).await;
-        let mut events = fixture.state.watcher.0.subscribe();
+        let mut fixture = Fixture::new(BASE).await;
+        let mut events = fixture.announcements();
 
         for broken in [
             "version: [unterminated",
@@ -290,13 +300,13 @@ mod tests {
 
     #[tokio::test]
     async fn an_edit_the_server_does_not_use_changes_nothing() {
-        let fixture = Fixture::new(WITH_MLX).await;
+        let mut fixture = Fixture::new(WITH_MLX).await;
         let before = fixture.state.live.snapshot();
         fixture
             .state
             .model_cache
             .set_provider("mlx", Vec::new(), Duration::from_secs(60));
-        let mut events = fixture.state.watcher.0.subscribe();
+        let mut events = fixture.announcements();
 
         fixture.write(&format!("{WITH_MLX}favoriteModels:\n  - mlx/model\n"));
 
@@ -308,8 +318,8 @@ mod tests {
 
     #[tokio::test]
     async fn clients_hear_about_a_reload_once_it_is_live() {
-        let fixture = Fixture::new(BASE).await;
-        let mut events = fixture.state.watcher.0.subscribe();
+        let mut fixture = Fixture::new(BASE).await;
+        let mut events = fixture.announcements();
 
         fixture.write(WITH_MLX);
         reload(&fixture.state);

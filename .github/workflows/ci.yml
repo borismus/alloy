@@ -42,7 +42,9 @@ jobs:
   # The layer unit tests can't reach: boot the real standalone backend against a
   # seeded fixture vault and drive the app at desktop + mobile viewports.
   smoke:
-    runs-on: ubuntu-latest
+    # Pinned: ubuntu-latest became 26.04, where this Playwright version can't
+    # install its browsers. Unpin once Playwright supports it.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
