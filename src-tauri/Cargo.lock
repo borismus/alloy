@@ -76,6 +76,7 @@ dependencies = [
  "hostname",
  "iana-time-zone",
  "image",
+ "libc",
  "notify",
  "pulldown-cmark",
  "regex",

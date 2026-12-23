@@ -35,7 +35,12 @@ pub fn router() -> Router<AppState> {
         .route("/api/stream/active", get(active))
 }
 
-async fn start(State(state): State<AppState>, Json(params): Json<StartParams>) -> Response {
+async fn start(State(state): State<AppState>, Json(mut params): Json<StartParams>) -> Response {
+    // A chat turn may start background threads. A one-shot call that keeps no
+    // conversation (an AI edit, say) may not: there is nothing to post back to.
+    if !params.skip_persist {
+        params.threads = Some(state.threads.clone());
+    }
     let session_id = params.session_id.clone();
     let self_base_url = state.self_base_url.read().ok().and_then(|u| u.clone());
     let live = state.live.snapshot();

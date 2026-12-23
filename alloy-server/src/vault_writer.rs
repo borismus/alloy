@@ -2,7 +2,9 @@
 //! titles. Mirrors [server/vault-writer.ts](server/vault-writer.ts) so the
 //! Tauri client's file watcher picks up changes in the same shape.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock, Mutex};
 
 use serde::{Deserialize, Serialize};
 use serde_yaml::Value;
@@ -24,6 +26,18 @@ struct Conversation {
     /// rather than parsing a large conversation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     private: Option<bool>,
+    /// Background-thread metadata (see `crate::threads`), declared before
+    /// `messages` for the same reason as `private`: the client's conversation
+    /// list and the restart recovery read only the top of the file.
+    #[serde(rename = "parentId", default, skip_serializing_if = "Option::is_none")]
+    parent_id: Option<String>,
+    #[serde(rename = "threadStatus", default, skip_serializing_if = "Option::is_none")]
+    thread_status: Option<String>,
+    #[serde(rename = "threadHost", default, skip_serializing_if = "Option::is_none")]
+    thread_host: Option<String>,
+    /// Set once a finished thread's outcome is in its parent.
+    #[serde(rename = "threadReported", default, skip_serializing_if = "Option::is_none")]
+    thread_reported: Option<bool>,
     #[serde(default)]
     messages: Vec<Value>,
     // Preserve any other fields (memory_version, lastCompactedAt, etc.).
@@ -78,6 +92,7 @@ pub struct AssistantWrite {
 /// file watcher only sees one change at completion (no mid-stream reload) and
 /// there's no second racing write.
 pub async fn append_assistant_message(vault: &Vault, w: AssistantWrite) -> anyhow::Result<()> {
+    let _lock = lock_conversation(vault, &w.conversation_id).await;
     let file_path = find_conversation_file(vault, &w.conversation_id).await?;
     let text = fs::read_to_string(&file_path).await?;
     let mut conversation: Conversation = serde_yaml::from_str(&text)?;
@@ -185,6 +200,18 @@ fn insert_compacted_message(conversation: &mut Conversation, nc: NewCompacted, n
 /// written conversation. A failed turn persists content, tool history, and its
 /// error in one record; a torn write would strand that turn mid-file. The temp
 /// name never ends in `.yaml`, so listing/search skip it while it exists.
+/// Hold while reading, changing and writing back one conversation, so two
+/// writers in this server (two threads reporting to the same parent, a reply
+/// and a proposal decision) can't each write a copy missing the other's change.
+/// The client writes files itself and isn't covered.
+async fn lock_conversation(vault: &Vault, conversation_id: &str) -> tokio::sync::OwnedMutexGuard<()> {
+    static LOCKS: LazyLock<Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>> =
+        LazyLock::new(Default::default);
+    let key = vault.root().join(conversation_id);
+    let lock = LOCKS.lock().unwrap().entry(key).or_default().clone();
+    lock.lock_owned().await
+}
+
 async fn write_atomic(path: &Path, contents: &str) -> anyhow::Result<()> {
     let temp = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
     fs::write(&temp, contents).await?;
@@ -197,6 +224,7 @@ async fn write_atomic(path: &Path, contents: &str) -> anyhow::Result<()> {
 
 /// Update the conversation title and rename the file to include a slug.
 pub async fn update_title(vault: &Vault, conversation_id: &str, new_title: &str) -> anyhow::Result<()> {
+    let _lock = lock_conversation(vault, conversation_id).await;
     let file_path = find_conversation_file(vault, conversation_id).await?;
     let text = fs::read_to_string(&file_path).await?;
     let mut conversation: Conversation = serde_yaml::from_str(&text)?;
@@ -223,13 +251,42 @@ pub async fn update_title(vault: &Vault, conversation_id: &str, new_title: &str)
     Ok(())
 }
 
-/// A model's proposed change to memory.md or a skill, as persisted on a tool
-/// call: the target path, the full proposed text and the user's decision, if
-/// any.
-pub struct FileProposal {
-    pub path: String,
-    pub content: String,
+/// What a model proposed on a tool call, as persisted: a change to memory.md
+/// or a skill (the target path and the full proposed text), or a thread on a
+/// cloud model started from a local one (the exact brief that would leave).
+#[derive(Debug, PartialEq)]
+pub enum ProposalKind {
+    File { path: String, content: String },
+    Thread { title: String, brief: String, model: String },
+}
+
+/// A persisted proposal and the user's decision, if any.
+pub struct Proposal {
+    pub kind: ProposalKind,
     pub decision: Option<String>,
+}
+
+/// The proposal `tool` holds, if its result says it was proposed: not a write
+/// from before proposals existed, not a no-op, and not a thread that started
+/// straight away.
+fn proposal_kind(tool: &Value) -> Option<ProposalKind> {
+    let name = tool.get("type").and_then(Value::as_str)?;
+    let input = tool.get("input")?;
+    let field = |key: &str| input.get(key).and_then(Value::as_str).map(str::to_string);
+    let result = tool.get("result").and_then(Value::as_str).unwrap_or("");
+    if name == "spawn_thread" || name.ends_with("__spawn_thread") {
+        // Trimmed as `spawn_thread` trims them, or a model given with a stray
+        // space wouldn't match the result that names it.
+        let model = field("model")?.trim().to_string();
+        let brief = field("brief").filter(|b| !b.trim().is_empty())?;
+        if !result.starts_with(&crate::threads::proposal_result(&model)) {
+            return None;
+        }
+        let title = field("title").unwrap_or_default().trim().to_string();
+        return Some(ProposalKind::Thread { title, brief, model });
+    }
+    let path = proposed_path(tool)?;
+    Some(ProposalKind::File { path, content: field("content")? })
 }
 
 /// The vault path of a `write_file` whose result says it was proposed (not a
@@ -255,7 +312,7 @@ fn proposal_tool<'a>(
     conversation: &'a mut Conversation,
     message_id: &str,
     tool_index: usize,
-) -> anyhow::Result<(String, &'a mut serde_yaml::Mapping)> {
+) -> anyhow::Result<(ProposalKind, &'a mut serde_yaml::Mapping)> {
     let message = conversation
         .messages
         .iter_mut()
@@ -266,38 +323,32 @@ fn proposal_tool<'a>(
         .and_then(Value::as_sequence_mut)
         .and_then(|tools| tools.get_mut(tool_index))
         .ok_or_else(|| anyhow::anyhow!("tool call {tool_index} not found"))?;
-    let Some(path) = proposed_path(tool) else {
-        anyhow::bail!("tool call {tool_index} is not a proposed change");
+    let Some(kind) = proposal_kind(tool) else {
+        anyhow::bail!("tool call {tool_index} is not a proposal");
     };
     let tool = tool
         .as_mapping_mut()
         .ok_or_else(|| anyhow::anyhow!("malformed tool call"))?;
-    Ok((path, tool))
+    Ok((kind, tool))
 }
 
-/// Read a proposal from the conversation file. The path and text that get
-/// written always come from here, never from the client, so only what the
-/// user was shown can be saved.
-pub async fn file_proposal(
+/// Read a proposal from the conversation file. What gets written or started
+/// always comes from here, never from the client, so only what the user was
+/// shown can be acted on.
+pub async fn read_proposal(
     vault: &Vault,
     conversation_id: &str,
     message_id: &str,
     tool_index: usize,
-) -> anyhow::Result<FileProposal> {
+) -> anyhow::Result<Proposal> {
     let path = find_conversation_file(vault, conversation_id).await?;
     let mut conversation: Conversation = serde_yaml::from_str(&fs::read_to_string(&path).await?)?;
-    let (target, tool) = proposal_tool(&mut conversation, message_id, tool_index)?;
-    let content = tool
-        .get(Value::String("input".into()))
-        .and_then(|i| i.get("content"))
-        .and_then(Value::as_str)
-        .ok_or_else(|| anyhow::anyhow!("proposal has no content"))?
-        .to_string();
+    let (kind, tool) = proposal_tool(&mut conversation, message_id, tool_index)?;
     let decision = tool
         .get(Value::String("proposal".into()))
         .and_then(Value::as_str)
         .map(str::to_string);
-    Ok(FileProposal { path: target, content, decision })
+    Ok(Proposal { kind, decision })
 }
 
 /// Record the user's decision (`accepted` or `rejected`) on a proposal.
@@ -308,6 +359,7 @@ pub async fn record_proposal_decision(
     tool_index: usize,
     decision: &str,
 ) -> anyhow::Result<()> {
+    let _lock = lock_conversation(vault, conversation_id).await;
     let path = find_conversation_file(vault, conversation_id).await?;
     let mut conversation: Conversation = serde_yaml::from_str(&fs::read_to_string(&path).await?)?;
     proposal_tool(&mut conversation, message_id, tool_index)?.1.insert(
@@ -316,6 +368,130 @@ pub async fn record_proposal_decision(
     );
     write_atomic(&path, &serde_yaml::to_string(&conversation)?).await?;
     Ok(())
+}
+
+/// A background thread's conversation, as first written: its brief as the
+/// only message, marked running on this host.
+pub struct NewThread<'a> {
+    pub id: &'a str,
+    pub title: &'a str,
+    pub model: &'a str,
+    pub parent_id: &'a str,
+    pub host: &'a str,
+    pub private: bool,
+    pub message_id: &'a str,
+    pub content: &'a str,
+}
+
+/// Create a thread's conversation file. Returns its path.
+pub async fn create_thread_conversation(vault: &Vault, t: NewThread<'_>) -> anyhow::Result<PathBuf> {
+    let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let mut message = serde_yaml::Mapping::new();
+    message.insert("id".into(), t.message_id.into());
+    message.insert("role".into(), "user".into());
+    message.insert("timestamp".into(), now.clone().into());
+    message.insert("content".into(), t.content.into());
+    let conversation = Conversation {
+        id: t.id.to_string(),
+        title: Some(t.title.to_string()),
+        model: t.model.to_string(),
+        created: now.clone(),
+        updated: now,
+        private: t.private.then_some(true),
+        parent_id: Some(t.parent_id.to_string()),
+        thread_status: Some("running".into()),
+        thread_host: Some(t.host.to_string()),
+        thread_reported: None,
+        messages: vec![Value::Mapping(message)],
+        extra: Default::default(),
+    };
+    let path = vault
+        .resolve("conversations")?
+        .join(generate_filename(t.id, Some(t.title)));
+    write_atomic(&path, &serde_yaml::to_string(&conversation)?).await?;
+    Ok(path)
+}
+
+/// Record a thread's status: `running`, `done` or `failed`.
+pub async fn set_thread_status(vault: &Vault, conversation_id: &str, status: &str) -> anyhow::Result<()> {
+    let _lock = lock_conversation(vault, conversation_id).await;
+    let path = find_conversation_file(vault, conversation_id).await?;
+    let mut conversation: Conversation = serde_yaml::from_str(&fs::read_to_string(&path).await?)?;
+    conversation.thread_status = Some(status.to_string());
+    write_atomic(&path, &serde_yaml::to_string(&conversation)?).await?;
+    Ok(())
+}
+
+/// Append a message no model turn produced: a thread's outcome posted in the
+/// conversation that started it (`assistant`, so later turns there see it), or
+/// a line recording why a thread stopped (`log`, shown but never sent to a
+/// model). Writing it starts no turn.
+pub async fn append_notice(
+    vault: &Vault,
+    conversation_id: &str,
+    role: &str,
+    content: &str,
+    contains_private: bool,
+) -> anyhow::Result<()> {
+    let _lock = lock_conversation(vault, conversation_id).await;
+    let path = find_conversation_file(vault, conversation_id).await?;
+    let mut conversation: Conversation = serde_yaml::from_str(&fs::read_to_string(&path).await?)?;
+    let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let mut message = serde_yaml::Mapping::new();
+    message.insert("id".into(), crate::threads::new_message_id().into());
+    message.insert("role".into(), role.into());
+    message.insert("timestamp".into(), now.clone().into());
+    message.insert("content".into(), content.into());
+    conversation.messages.push(Value::Mapping(message));
+    conversation.updated = now;
+    if contains_private {
+        conversation.private = Some(true);
+    }
+    write_atomic(&path, &serde_yaml::to_string(&conversation)?).await?;
+    Ok(())
+}
+
+/// Record that a finished thread's outcome is in its parent.
+pub async fn mark_thread_reported(vault: &Vault, conversation_id: &str) -> anyhow::Result<()> {
+    let _lock = lock_conversation(vault, conversation_id).await;
+    let path = find_conversation_file(vault, conversation_id).await?;
+    let mut conversation: Conversation = serde_yaml::from_str(&fs::read_to_string(&path).await?)?;
+    conversation.thread_reported = Some(true);
+    write_atomic(&path, &serde_yaml::to_string(&conversation)?).await?;
+    Ok(())
+}
+
+/// Whether `parent_id` already holds the outcome notice for thread `thread_id`
+/// (see `crate::threads`), so a retried report doesn't post it twice.
+pub async fn has_thread_notice(vault: &Vault, parent_id: &str, thread_id: &str) -> anyhow::Result<bool> {
+    let path = find_conversation_file(vault, parent_id).await?;
+    let conversation: Conversation = serde_yaml::from_str(&fs::read_to_string(&path).await?)?;
+    let link = format!("[[conversations/{thread_id}");
+    Ok(conversation.messages.iter().any(|m| {
+        m.get("content").and_then(Value::as_str).is_some_and(|c| {
+            ["**Thread finished:** ", "**Thread failed:** "]
+                .iter()
+                .any(|lead| c.strip_prefix(lead).is_some_and(|rest| rest.starts_with(&link)))
+        })
+    }))
+}
+
+/// A conversation's last message: its role, content and recorded error.
+pub struct LastMessage {
+    pub role: String,
+    pub content: String,
+    pub error: Option<String>,
+}
+
+pub async fn last_message(vault: &Vault, conversation_id: &str) -> anyhow::Result<Option<LastMessage>> {
+    let path = find_conversation_file(vault, conversation_id).await?;
+    let conversation: Conversation = serde_yaml::from_str(&fs::read_to_string(&path).await?)?;
+    let text = |m: &Value, key: &str| m.get(key).and_then(Value::as_str).map(str::to_string);
+    Ok(conversation.messages.last().map(|m| LastMessage {
+        role: text(m, "role").unwrap_or_default(),
+        content: text(m, "content").unwrap_or_default(),
+        error: text(m, "error"),
+    }))
 }
 
 pub(crate) async fn find_conversation_file(vault: &Vault, conversation_id: &str) -> anyhow::Result<PathBuf> {
@@ -392,25 +568,67 @@ mod tests {
         .unwrap();
         let vault = Vault::new(dir.path().to_path_buf()).unwrap();
 
-        let p = file_proposal(&vault, "c1", "m1", 1).await.unwrap();
-        assert_eq!(p.content, "# Memory\n- likes tea\n");
+        let p = read_proposal(&vault, "c1", "m1", 1).await.unwrap();
+        assert_eq!(
+            p.kind,
+            ProposalKind::File { path: "memory.md".into(), content: "# Memory\n- likes tea\n".into() }
+        );
         assert!(p.decision.is_none());
 
         // Only a write to memory.md is a proposal, and only one made as a
         // proposal: a direct write from before proposals existed is not.
-        assert!(file_proposal(&vault, "c1", "m1", 0).await.is_err());
-        assert!(file_proposal(&vault, "c1", "m1", 2).await.is_err());
-        assert!(file_proposal(&vault, "c1", "nope", 1).await.is_err());
+        assert!(read_proposal(&vault, "c1", "m1", 0).await.is_err());
+        assert!(read_proposal(&vault, "c1", "m1", 2).await.is_err());
+        assert!(read_proposal(&vault, "c1", "nope", 1).await.is_err());
 
         record_proposal_decision(&vault, "c1", "m1", 1, "accepted").await.unwrap();
-        let p = file_proposal(&vault, "c1", "m1", 1).await.unwrap();
+        let p = read_proposal(&vault, "c1", "m1", 1).await.unwrap();
         assert_eq!(p.decision.as_deref(), Some("accepted"));
 
         // A skill change is a proposal the same way and carries its path;
         // a note write is never one, whatever its result says.
-        let p = file_proposal(&vault, "c1", "m1", 3).await.unwrap();
-        assert_eq!((p.path.as_str(), p.content.as_str()), ("skills/flux/SKILL.md", "new steps"));
-        assert!(file_proposal(&vault, "c1", "m1", 4).await.is_err());
+        let p = read_proposal(&vault, "c1", "m1", 3).await.unwrap();
+        assert_eq!(
+            p.kind,
+            ProposalKind::File { path: "skills/flux/SKILL.md".into(), content: "new steps".into() }
+        );
+        assert!(read_proposal(&vault, "c1", "m1", 4).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_thread_proposal_is_the_brief_the_user_will_approve() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("conversations")).unwrap();
+        std::fs::write(
+            dir.path().join("conversations/c1.yaml"),
+            "id: c1\nmodel: mlx/q\ncreated: x\nupdated: x\nmessages:\n\
+             - id: m1\n  role: assistant\n  content: ok\n  toolUse:\n\
+             \x20 - type: spawn_thread\n    input:\n      title: Research\n      brief: Look into X\n      model: cloud/fav\n    result: \"Proposed a thread on cloud/fav. It has NOT been started.\"\n\
+             \x20 - type: spawn_thread\n    input:\n      title: Local\n      brief: Y\n      model: mlx/q\n    result: Started thread [[conversations/x]] on mlx/q.\n\
+             \x20 - type: spawn_thread\n    input:\n      title: \" Spaced \"\n      brief: Z\n      model: \"cloud/fav \"\n    result: \"Proposed a thread on cloud/fav. It has NOT been started.\"\n",
+        )
+        .unwrap();
+        let vault = Vault::new(dir.path().to_path_buf()).unwrap();
+
+        let p = read_proposal(&vault, "c1", "m1", 0).await.unwrap();
+        assert_eq!(
+            p.kind,
+            ProposalKind::Thread {
+                title: "Research".into(),
+                brief: "Look into X".into(),
+                model: "cloud/fav".into(),
+            }
+        );
+        // A thread that started straight away is not something to approve.
+        assert!(read_proposal(&vault, "c1", "m1", 1).await.is_err());
+        // spawn_thread trims the model it names in its result; so does the reader.
+        assert_eq!(
+            read_proposal(&vault, "c1", "m1", 2).await.unwrap().kind,
+            ProposalKind::Thread { title: "Spaced".into(), brief: "Z".into(), model: "cloud/fav".into() }
+        );
+
+        record_proposal_decision(&vault, "c1", "m1", 0, "accepted").await.unwrap();
+        assert_eq!(read_proposal(&vault, "c1", "m1", 0).await.unwrap().decision.as_deref(), Some("accepted"));
     }
 
     #[test]

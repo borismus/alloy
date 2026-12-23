@@ -388,9 +388,13 @@ export interface ReconnectCallbacks {
 
 /**
  * Check for active server streaming sessions and reconnect to them.
- * Called after page load to resume displaying in-flight streams.
+ * Called after page load to resume displaying in-flight streams, and with
+ * `onlyConversationId` when a background thread the server started appears.
  */
-export async function reconnectToActiveSessions(callbacks: ReconnectCallbacks): Promise<void> {
+export async function reconnectToActiveSessions(
+  callbacks: ReconnectCallbacks,
+  onlyConversationId?: string,
+): Promise<void> {
   const apiBase = getApiBase();
 
   let activeSessions: ActiveSession[];
@@ -405,6 +409,7 @@ export async function reconnectToActiveSessions(callbacks: ReconnectCallbacks): 
   }
 
   for (const session of activeSessions) {
+    if (onlyConversationId && session.conversationId !== onlyConversationId) continue;
     if (session.status !== 'streaming' && session.status !== 'complete') continue;
 
     const convId = session.conversationId;

@@ -90,6 +90,9 @@ pub struct SessionInner {
     /// session so both the success and failure persistence paths mark the
     /// conversation from the same signal.
     pub private_read: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// Set for a turn that may start background threads, so the MCP bridge
+    /// offers and runs `spawn_thread` exactly when the tool loop would.
+    pub thread: Option<crate::threads::ThreadCaller>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -139,22 +142,25 @@ impl Session {
     }
 }
 
-/// Local models can read private mounts, so they must not be able to pass
-/// arbitrary context to another model through a sub-agent prompt. Omit the
-/// tool from their schema; `tools::subagents` also rejects direct calls.
-fn tools_for_stream(
+/// The tools offered to a turn. `spawn_thread` only where the turn may start
+/// threads (an ordinary chat, not a thread itself or a scheduled task), with
+/// the models it may choose spelled out for the caller's model.
+pub(crate) async fn tools_for_stream(
     provider_supports_tools: bool,
-    model_is_local: bool,
-    policy: ExecutionPolicy,
+    registry: &ToolRegistry,
+    thread: Option<&crate::threads::ThreadCaller>,
 ) -> Vec<ToolDefinition> {
     if !provider_supports_tools {
         return Vec::new();
     }
-    let mut tools = crate::types::builtin_tools_with_subagent_limit(policy.max_subagents);
-    if model_is_local {
-        tools.retain(|tool| tool.name != "spawn_subagent");
+    match thread {
+        Some(caller) => crate::threads::chat_tools(registry, &caller.parent_model).await,
+        None => {
+            let mut tools = crate::types::builtin_tools();
+            tools.retain(|tool| tool.name != "spawn_thread");
+            tools
+        }
     }
-    tools
 }
 
 fn append_bounded_thinking(buffer: &mut String, delta: &str) {
@@ -203,6 +209,14 @@ impl SessionRegistry {
             .collect()
     }
 
+    /// Whether a turn is being produced in this conversation right now.
+    pub fn is_streaming(&self, conversation_id: &str) -> bool {
+        self.sessions.lock().unwrap().values().any(|s| {
+            let inner = s.inner.lock().unwrap();
+            inner.status == SessionStatus::Streaming && inner.conversation_id == conversation_id
+        })
+    }
+
     /// Sessions actively producing a turn. Completed and failed sessions are
     /// deliberately retained for `SESSION_TTL` so a reconnect can replay them,
     /// so counting the map would report a quiet server as busy for minutes.
@@ -249,6 +263,7 @@ impl SessionRegistry {
                 private_read: Default::default(),
                 mcp_token: mcp_token.into(),
                 execution_policy: ExecutionPolicy::interactive(),
+                thread: None,
             }),
             tx,
             cancel,
@@ -307,6 +322,14 @@ pub struct StartParams {
     /// cannot opt ordinary chat into the more expensive unattended-task policy.
     #[serde(skip)]
     pub execution_policy: ExecutionPolicy,
+    /// Lets this turn start background threads. Set by the chat route only, so
+    /// threads, scheduled tasks and other programmatic turns cannot.
+    #[serde(skip)]
+    pub threads: Option<Arc<crate::threads::ThreadRuntime>>,
+    /// Treat the model as cloud whatever it is: a thread started by a cloud
+    /// conversation never gets more access than the conversation that asked.
+    #[serde(skip)]
+    pub cloud_trust_only: bool,
 }
 
 /// Start a new streaming session. Returns the registered session immediately;
@@ -353,6 +376,10 @@ pub fn start_session(
             private_read: Default::default(),
             mcp_token: uuid::Uuid::new_v4().to_string(),
             execution_policy: params.execution_policy,
+            thread: params.threads.clone().map(|runtime| crate::threads::ThreadCaller {
+                runtime,
+                parent_model: params.model.clone(),
+            }),
         }),
         tx: tx.clone(),
         cancel: cancel_tx,
@@ -461,11 +488,12 @@ async fn run_stream(
     // Local models get read access to the private mounts — tell them the mounts
     // exist (external absolute paths aren't otherwise discoverable). Gated on
     // local-ness so cloud models never learn these directories exist.
-    let system_prompt = apply_private_dirs_hint(
-        system_prompt,
-        &tools.config,
-        crate::local::model_is_local(&tools.config, &params.model),
-    );
+    // What the model may reach: a local model's access, unless it runs a
+    // thread for a cloud conversation. Its output budget still follows what it
+    // really is.
+    let runs_locally = crate::local::model_is_local(&tools.config, &params.model);
+    let model_is_local = runs_locally && !params.cloud_trust_only;
+    let system_prompt = apply_private_dirs_hint(system_prompt, &tools.config, model_is_local);
     // Strip the leading `/skill_name` token from the user message before it
     // reaches the provider — otherwise the Claude Code CLI treats it as one of
     // its own slash commands ("Unknown command: /skill_name"). The skill is
@@ -517,16 +545,16 @@ async fn run_stream(
         token: session.inner.lock().unwrap().mcp_token.clone(),
     });
 
-    let model_is_local = crate::local::model_is_local(&tools.config, &params.model);
-    let execution_policy = params.execution_policy.for_locality(model_is_local);
+    let execution_policy = params.execution_policy.for_locality(runs_locally);
     // One lock: two `lock()` calls inside the struct literal below would
     // deadlock, because the first guard is a temporary that lives until the end
     // of the statement and std's Mutex is not reentrant.
-    let (assistant_message_id, private_read) = {
+    let (assistant_message_id, private_read, thread) = {
         let inner = session.inner.lock().unwrap();
         (
             inner.assistant_message_id.clone(),
             inner.private_read.clone(),
+            inner.thread.clone(),
         )
     };
     // The history sent with this turn is part of its context. If an earlier
@@ -537,22 +565,20 @@ async fn run_stream(
     if !params.skip_persist && conversation_is_private(&vault, &params.conversation_id).await {
         private_read.store(true, std::sync::atomic::Ordering::Relaxed);
     }
+    let offered_tools =
+        tools_for_stream(provider.supports_tools(&upstream_model), &tools, thread.as_ref()).await;
     let loop_req = LoopRequest {
         provider: provider.clone(),
         model: upstream_model.clone(),
         messages,
-        tools: tools_for_stream(
-            provider.supports_tools(&upstream_model),
-            model_is_local,
-            execution_policy,
-        ),
+        tools: offered_tools,
         delta_tx,
         cancel: cancel.clone(),
         retry_connect: params.retry_connect,
         tool_ctx: ToolContext {
             message_id: Some(assistant_message_id),
             conversation_id: Some(format!("conversations/{}", params.conversation_id)),
-            inside_subagent: false,
+            thread,
             model_is_local,
             execution_policy,
             memory_read_this_turn: Default::default(),
@@ -1247,7 +1273,6 @@ mod tests {
             "executionPolicy": {
                 "maxIterations": 100,
                 "maxWebSearches": 50,
-                "maxSubagents": 12,
                 "maxOutputTokens": 32768
             }
         }))
@@ -1280,15 +1305,35 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn turns_that_may_not_start_threads_get_every_other_tool() {
+        let dir = tempfile::tempdir().unwrap();
+        let registry = ToolRegistry::new(
+            Arc::new(Config::default()),
+            Arc::new(Vault::new(dir.path().to_path_buf()).unwrap()),
+            ProviderRegistry::from_configs(&[]),
+            Arc::new(SkillRegistry::new()),
+        );
+        let thread = tools_for_stream(true, &registry, None).await;
+        assert!(!thread.iter().any(|tool| tool.name == "spawn_thread"));
+        assert!(thread.iter().any(|tool| tool.name == "read_file"));
+        assert!(!crate::types::builtin_tools().iter().any(|tool| tool.name == "spawn_subagent"));
+        assert!(tools_for_stream(false, &registry, None).await.is_empty());
+    }
+
     #[test]
-    fn local_model_toolset_excludes_subagents() {
-        let local = tools_for_stream(true, true, ExecutionPolicy::interactive());
-        assert!(!local.iter().any(|tool| tool.name == "spawn_subagent"));
-
-        let cloud = tools_for_stream(true, false, ExecutionPolicy::interactive());
-        assert!(cloud.iter().any(|tool| tool.name == "spawn_subagent"));
-
-        assert!(tools_for_stream(false, true, ExecutionPolicy::interactive()).is_empty());
+    fn interactive_clients_cannot_grant_threads_or_lower_trust() {
+        let params: StartParams = serde_json::from_value(json!({
+            "sessionId": "s",
+            "conversationId": "c",
+            "model": "mlx/test",
+            "messages": [],
+            "threads": true,
+            "cloudTrustOnly": true,
+        }))
+        .unwrap();
+        assert!(params.threads.is_none());
+        assert!(!params.cloud_trust_only);
     }
 
     #[test]
@@ -1451,6 +1496,8 @@ mod tests {
                 skip_persist: false,
                 retry_connect: false,
                 execution_policy: ExecutionPolicy::interactive(),
+                threads: None,
+                cloud_trust_only: false,
             },
         )
         .await
@@ -1551,6 +1598,8 @@ mod tests {
                     skip_persist: true,
                     retry_connect: false,
                     execution_policy: ExecutionPolicy::interactive(),
+                    threads: None,
+                    cloud_trust_only: false,
                 },
             )
             .await
@@ -1602,6 +1651,8 @@ mod tests {
                 skip_persist: false,
                 retry_connect: false,
                 execution_policy: ExecutionPolicy::interactive(),
+                threads: None,
+                cloud_trust_only: false,
             },
         )
         .await
@@ -1660,6 +1711,8 @@ mod tests {
                 skip_persist: false,
                 retry_connect: false,
                 execution_policy: ExecutionPolicy::interactive(),
+                threads: None,
+                cloud_trust_only: false,
             },
         )
         .unwrap();
@@ -1784,6 +1837,8 @@ echo '{"type":"result","is_error":false,"result":"Logged back in"}'
                 skip_persist: true,
                 retry_connect: false,
                 execution_policy: ExecutionPolicy::interactive(),
+                threads: None,
+                cloud_trust_only: false,
             },
         )
         .await
@@ -2044,6 +2099,8 @@ echo '{"type":"result","is_error":false,"result":"Logged back in"}'
             skip_persist: false,
             retry_connect: false,
             execution_policy: ExecutionPolicy::interactive(),
+            threads: None,
+            cloud_trust_only: false,
         };
         let usage = Usage {
             input_tokens: 900,

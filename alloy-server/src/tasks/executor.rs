@@ -107,7 +107,6 @@ pub async fn run(task: &ScheduledTask, state: &AppState) -> TaskRunOutcome {
         task_id = %task.id,
         max_iterations = execution_policy.max_iterations,
         max_web_searches = execution_policy.max_web_searches,
-        max_subagents = execution_policy.max_subagents,
         max_output_tokens = execution_policy.max_output_tokens,
         "task execution policy resolved"
     );
@@ -124,6 +123,9 @@ pub async fn run(task: &ScheduledTask, state: &AppState) -> TaskRunOutcome {
         skip_persist: true,
         retry_connect: true,
         execution_policy,
+        // Threads are chat-only.
+        threads: None,
+        cloud_trust_only: false,
     };
 
     // Pass the server's own URL so tool-capable providers that reach back in
@@ -383,7 +385,6 @@ mod tests {
         assert!(defaults.is_task);
         assert!(defaults.max_iterations > interactive.max_iterations);
         assert!(defaults.max_web_searches > interactive.max_web_searches);
-        assert!(defaults.max_subagents > interactive.max_subagents);
         assert!(defaults.max_output_tokens > interactive.max_output_tokens);
 
         config.task_execution = ExecutionOverrides {

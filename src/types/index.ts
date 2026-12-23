@@ -41,7 +41,7 @@ export interface ToolUse {
   input?: Record<string, unknown>;  // tool inputs (for debugging)
   result?: string;        // truncated result (for display)
   isError?: boolean;
-  /** User's decision on a proposed memory.md or skill change (see ProposalCard). */
+  /** User's decision on a proposed memory.md or skill change, or thread (see ProposalCard). */
   proposal?: 'accepted' | 'rejected';
 }
 
@@ -176,7 +176,6 @@ export interface TaskTrigger {
 export interface TaskExecutionOverrides {
   maxIterations?: number;
   maxWebSearches?: number;
-  maxSubagents?: number;
   maxOutputTokens?: number;
 }
 
@@ -238,6 +237,14 @@ export interface Conversation {
    * this conversation to a cloud model warns first. Never cleared once set.
    */
   private?: boolean;
+  /**
+   * Set on a background thread a model started with `spawn_thread` (see
+   * alloy-server/src/threads.rs): the conversation that started it, how it
+   * stands, and the machine running it.
+   */
+  parentId?: string;
+  threadStatus?: 'running' | 'done' | 'failed';
+  threadHost?: string;
   messages: Message[];
   // ISO timestamp of the most recent compaction (auto or manual). Omitted if never compacted.
   lastCompactedAt?: string;

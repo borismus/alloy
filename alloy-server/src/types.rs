@@ -97,17 +97,6 @@ fn def(
 /// All built-in tools. Mirrors `BUILTIN_TOOLS` in
 /// [src/types/tools.ts](src/types/tools.ts) exactly.
 pub fn builtin_tools() -> Vec<ToolDefinition> {
-    builtin_tools_with_subagent_limit(
-        crate::execution_policy::INTERACTIVE_MAX_SUBAGENTS,
-    )
-}
-
-/// Build the same tool catalog with the resolved per-call subagent allowance in
-/// its schema text. Enforcement still happens in `tools::subagents`; advertising
-/// the real task limit lets a scheduled cloud model actually use the added
-/// parallelism instead of being told the interactive 1-3 contract.
-pub fn builtin_tools_with_subagent_limit(max_subagents: u32) -> Vec<ToolDefinition> {
-    let range = format!("1-{max_subagents}");
     vec![
         def(
             "read_file",
@@ -198,14 +187,14 @@ pub fn builtin_tools_with_subagent_limit(max_subagents: u32) -> Vec<ToolDefiniti
             &["query"],
         ),
         def(
-            "spawn_subagent",
-            &format!("Spawn {range} sub-agents to work on tasks in parallel. Each sub-agent runs independently with its own context and full tool access. Use when a task can be broken into independent subtasks that benefit from parallel execution (e.g., researching different topics, analyzing from multiple angles). Results from all sub-agents are returned when all complete. Sub-agents cannot spawn their own sub-agents."),
-            &[(
-                "agents",
-                "string",
-                &format!(r#"JSON array of {range} sub-agent configs. Each config: {{"name": "short label", "prompt": "task description", "model": "optional provider/model-id", "system_prompt": "optional role"}}. Example: [{{"name": "Research", "prompt": "Find recent papers on X"}}, {{"name": "Analysis", "prompt": "Analyze the implications of Y", "model": "anthropic/claude-sonnet-4-5-20250929"}}]"#),
-            )],
-            &["agents"],
+            "spawn_thread",
+            "Start a background thread: a new, separate conversation that works on a self-contained task while this one carries on. Returns the thread's link immediately; when the thread finishes or fails, a short summary and the link are posted in this conversation. The brief is the thread's first message and all the context it gets: it cannot see this conversation, so include everything it needs. At most 3 threads run at once, each for up to 30 minutes. Starting a thread on a cloud model from a local model waits for the user to approve the brief.",
+            &[
+                ("title", "string", "Short human-readable title for the thread, shown in the conversation list"),
+                ("brief", "string", "The thread's first message: the complete task, with all the context it needs"),
+                ("model", "string", "Optional provider/model id: this conversation's model (the default), the default model, or one of the user's favorited models"),
+            ],
+            &["title", "brief"],
         ),
         def(
             "append_to_note",

@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { openUrl } from '@tauri-apps/plugin-opener';
-import { ToolUse, getModelIdFromModel } from '../types';
+import { ToolUse } from '../types';
 import './ToolUseIndicator.css';
 
 interface ToolUseIndicatorProps {
@@ -19,6 +19,8 @@ const TOOL_LABELS: Record<string, { active: string; complete: string; icon?: str
   web_search: { active: 'Searching', complete: 'Searched', icon: 'search' },
   command_execution: { active: 'Running command', complete: 'Ran command', icon: 'tool' },
   file_change: { active: 'Applying file changes', complete: 'Applied file changes', icon: 'file' },
+  spawn_thread: { active: 'Starting thread', complete: 'Started thread', icon: 'agents' },
+  // Removed tool; the label keeps older conversations' pills readable.
   spawn_subagent: { active: 'Running sub-agents', complete: 'Ran sub-agents', icon: 'agents' },
   // Claude Code's native tools (subscription provider, text + read-only/web).
   Read: { active: 'Reading', complete: 'Read file', icon: 'file' },
@@ -27,28 +29,6 @@ const TOOL_LABELS: Record<string, { active: string; complete: string; icon?: str
   WebSearch: { active: 'Searching', complete: 'Searched', icon: 'search' },
   WebFetch: { active: 'Fetching URL', complete: 'Fetched URL', icon: 'globe' },
 };
-
-interface ParsedAgentConfig {
-  name: string;
-  prompt: string;
-  model?: string;
-}
-
-function parseSubagentInput(tool: ToolUse): ParsedAgentConfig[] {
-  try {
-    const raw = tool.input?.agents as string;
-    if (!raw) return [];
-    const configs = JSON.parse(raw);
-    if (!Array.isArray(configs)) return [];
-    return configs.map((c: any) => ({
-      name: c.name || 'Agent',
-      prompt: c.prompt || '',
-      model: c.model,
-    }));
-  } catch {
-    return [];
-  }
-}
 
 const ToolIcon: React.FC<{ type: string }> = ({ type }) => {
   const iconType = TOOL_LABELS[type]?.icon || 'tool';
@@ -105,7 +85,6 @@ export const ToolUseIndicator: React.FC<ToolUseIndicatorProps> = ({
   isStreaming = false,
   onNavigateToNote,
 }) => {
-  const [expandedIdx, setExpandedIdx] = useState<number | null>(null);
   const [copiedIdx, setCopiedIdx] = useState<number | null>(null);
 
   if (toolUse.length === 0) return null;
@@ -115,47 +94,6 @@ export const ToolUseIndicator: React.FC<ToolUseIndicatorProps> = ({
       {toolUse.map((tool, idx) => {
         const labels = TOOL_LABELS[tool.type] || { active: tool.type, complete: tool.type };
         const isToolComplete = !!tool.result || !isStreaming;
-
-        // Special rendering for spawn_subagent
-        if (tool.type === 'spawn_subagent') {
-          const agents = parseSubagentInput(tool);
-          const agentNames = agents.map(a => a.name).join(', ');
-          const label = isToolComplete
-            ? `Ran sub-agents${agentNames ? ': ' + agentNames : ''}`
-            : `Running sub-agents${agentNames ? ': ' + agentNames : ''}`;
-          const isExpanded = expandedIdx === idx;
-
-          return (
-            <div key={idx} className="tool-use-subagent-wrapper">
-              <div
-                className={`tool-use-indicator clickable ${tool.isError ? 'error' : ''}`}
-                title={tool.isError && tool.result ? tool.result : undefined}
-                onClick={() => setExpandedIdx(isExpanded ? null : idx)}
-              >
-                <span className="tool-use-icon">
-                  <ToolIcon type={tool.type} />
-                </span>
-                <span className="tool-use-label">{label}</span>
-                {isStreaming && !tool.result && <span className="tool-use-spinner" />}
-              </div>
-              {isExpanded && agents.length > 0 && (
-                <div className="tool-use-subagent-details">
-                  {agents.map((agent, i) => (
-                    <div key={i} className="tool-use-subagent-detail">
-                      <div className="tool-use-subagent-detail-name">{agent.name}</div>
-                      {agent.model && (
-                        <div className="tool-use-subagent-detail-model">
-                          {getModelIdFromModel(agent.model)}
-                        </div>
-                      )}
-                      <div className="tool-use-subagent-detail-prompt">{agent.prompt}</div>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          );
-        }
 
         // For web_search, include the query in the label
         let label = isToolComplete ? labels.complete : labels.active;
@@ -167,6 +105,10 @@ export const ToolUseIndicator: React.FC<ToolUseIndicatorProps> = ({
               : fullQuery;
             label = isToolComplete ? `Searched "${query}"` : `Searching "${query}"`;
           }
+        }
+        // A thread a local conversation wants on a cloud model waits for approval.
+        if (tool.type === 'spawn_thread' && tool.result?.startsWith('Proposed a thread')) {
+          label = 'Proposed thread';
         }
 
         const isError = tool.isError && tool.result;

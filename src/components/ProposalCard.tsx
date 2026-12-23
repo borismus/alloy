@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { vaultService } from '../services/vault';
-import { decideProposal } from '../services/proposals';
+import { decideProposal, type ThreadProposal } from '../services/proposals';
 import { DiffView } from './DiffView';
 import { Button } from './ui';
 import './ProposalCard.css';
@@ -98,6 +98,70 @@ export function ProposalCard({
       <div className="proposal-actions">
         <Button variant="secondary" onPress={() => decide(false)} isDisabled={busy}>Reject</Button>
         <Button variant="primary" onPress={() => decide(true)} isDisabled={busy || current === null}>Accept</Button>
+      </div>
+    </div>
+  );
+}
+
+interface ThreadProposalCardProps {
+  conversationId: string;
+  messageId: string;
+  toolIndex: number;
+  proposal: ThreadProposal;
+  decision?: 'accepted' | 'rejected';
+}
+
+/**
+ * A thread a local conversation's model wants to start on a cloud model. Its
+ * brief is the only thing that would leave the device, so the user sees exactly
+ * that text, and nothing is sent until they approve it.
+ */
+export function ThreadProposalCard({
+  conversationId,
+  messageId,
+  toolIndex,
+  proposal,
+  decision: persisted,
+}: ThreadProposalCardProps) {
+  const [decision, setDecision] = useState(persisted);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => setDecision(persisted), [persisted]);
+
+  const decide = async (accept: boolean) => {
+    setBusy(true);
+    setError(null);
+    try {
+      setDecision(await decideProposal({ conversationId, messageId, toolIndex, accept }));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (decision) {
+    return (
+      <div className="proposal decided" role="status">
+        {decision === 'accepted' ? 'Thread started.' : 'Thread rejected.'}
+      </div>
+    );
+  }
+
+  return (
+    <div className="proposal" role="group" aria-label="Proposed thread">
+      <div className="proposal-title">
+        Start thread{proposal.title ? ` “${proposal.title}”` : ''} on <code>{proposal.model}</code>?
+      </div>
+      <p className="proposal-note">
+        This conversation runs on a local model. Approving sends exactly this brief to a cloud model.
+      </p>
+      <pre className="proposal-brief">{proposal.brief}</pre>
+      {error && <p className="proposal-error">{error}</p>}
+      <div className="proposal-actions">
+        <Button variant="secondary" onPress={() => decide(false)} isDisabled={busy}>Reject</Button>
+        <Button variant="primary" onPress={() => decide(true)} isDisabled={busy}>Approve</Button>
       </div>
     </div>
   );

@@ -169,6 +169,19 @@ impl SkillRegistry {
         self.skills.read().unwrap().get(name).map(|s| s.instructions.clone())
     }
 
+    /// Every skill's name and description, sorted by name.
+    pub fn summaries(&self) -> Vec<(String, String)> {
+        let mut summaries: Vec<(String, String)> = self
+            .skills
+            .read()
+            .unwrap()
+            .values()
+            .map(|s| (s.name.clone(), s.description.clone().unwrap_or_default()))
+            .collect();
+        summaries.sort();
+        summaries
+    }
+
     pub fn available(&self) -> Vec<String> {
         self.skills.read().unwrap().keys().cloned().collect()
     }

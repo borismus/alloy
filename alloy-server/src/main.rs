@@ -121,24 +121,36 @@ async fn main() -> anyhow::Result<()> {
 
     let share_on_network = Arc::new(AtomicBool::new(snapshot.config.share_on_network));
 
+    let live = Arc::new(LiveConfig::new(snapshot));
+    let self_base_url = Arc::new(std::sync::RwLock::new(Some(format!(
+        "http://127.0.0.1:{}",
+        args.port
+    ))));
+    let threads = alloy_server::threads::ThreadRuntime::new(
+        vault.clone(),
+        sessions.clone(),
+        live.clone(),
+        model_cache.clone(),
+        self_base_url.clone(),
+        runner_host.clone(),
+    );
     let state = AppState {
         vault,
         watcher,
         sessions,
-        live: Arc::new(LiveConfig::new(snapshot)),
+        live,
         share_on_network,
         model_cache,
         tasks: tasks.clone(),
         runner_host,
-        self_base_url: Arc::new(std::sync::RwLock::new(Some(format!(
-            "http://127.0.0.1:{}",
-            args.port
-        )))),
+        self_base_url,
+        threads,
     };
 
     // Scheduled tasks run regardless of client presence.
     let _scheduler_task = spawn_scheduler(state.clone());
     let _config_reloader = spawn_reloader(state.clone());
+    alloy_server::threads::spawn_recovery(state.threads.clone());
 
     let app = build_router(state);
 

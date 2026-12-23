@@ -41,7 +41,7 @@ arbitrary code. Modularity and installability are separate decisions.
 
 | Extension | Resource/storage | Workspace boundary |
 |---|---|---|
-| **Chat** | `conversations/*.yaml` | Multi-turn chat, attachments, compaction, sub-agents |
+| **Chat** | `conversations/*.yaml` | Multi-turn chat, attachments, compaction, threads |
 | **Notes** | `notes/*.md` | Render a Markdown note; edit it through the reviewed LLM edit flow |
 | **Tasks** | `tasks/*.yaml` | Render/edit task configuration and history; run it now |
 | **Riff** | `riffs/*.md` | Long-lived draft/artifact workspace; propose integration into notes |
@@ -295,7 +295,7 @@ The Alloy kernel owns:
 The kernel should not contain product-specific branches for Note, Task, Riff,
 Comparison, or Council. Standard Chat should eventually use the same resource
 contract too, but migrate last because it currently owns the broadest surface
-(streaming, queues, attachments, compaction, sub-agents, and provenance).
+(streaming, queues, attachments, compaction, threads, and provenance).
 
 ## What the registry replaces
 

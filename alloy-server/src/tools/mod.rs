@@ -11,7 +11,6 @@ pub mod modified;
 pub mod mounts;
 pub mod search;
 pub mod skills;
-pub mod subagents;
 pub mod tasks;
 pub mod websearch;
 
@@ -28,9 +27,10 @@ use crate::vault::Vault;
 pub struct ToolContext {
     pub message_id: Option<String>,
     pub conversation_id: Option<String>,
-    /// Sub-agent guard. When true (set on the recursive registry used inside
-    /// `spawn_subagent`), nested `spawn_subagent` calls are rejected.
-    pub inside_subagent: bool,
+    /// Present only for a turn in an ordinary chat, which may start background
+    /// threads (`spawn_thread`). A thread's own turns, scheduled tasks and other
+    /// programmatic turns leave it `None`, so they cannot.
+    pub thread: Option<crate::threads::ThreadCaller>,
     /// True when the model driving this tool loop runs on local/trusted hardware
     /// (see `crate::local::model_is_local`). Decides which read-only mounts are
     /// readable — `private/<alias>/` needs it, `shared/<alias>/` does not (see
@@ -100,9 +100,7 @@ impl ToolRegistry {
             "append_to_note" => files::execute_append_to_note(self, ctx, &call.input).await,
             "search_directory" => search::execute(self, ctx, &call.input).await,
             "use_skill" => skills::execute(&self.skills, &call.input).await,
-            "spawn_subagent" => {
-                subagents::execute(self.clone(), ctx, &call.input).await
-            }
+            "spawn_thread" => crate::threads::execute_tool(self, ctx, &call.input).await,
             "create_scheduled_task" => tasks::execute(self, &call.input).await,
             "update_scheduled_task" => tasks::execute_update(self, &call.input).await,
             other => Err(format!("Tool not implemented: {}", other)),

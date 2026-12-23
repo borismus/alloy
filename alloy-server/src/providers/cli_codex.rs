@@ -179,13 +179,14 @@ impl CliCodexProvider {
             Ok(result) => result,
             Err(_) => Err("Codex `model/list` timed out".to_string()),
         };
-        let _ = child.start_kill();
+        super::kill_tree(&mut child);
         let _ = child.wait().await;
         discovered
     }
 
     fn command(&self) -> Command {
         let mut cmd = Command::new(&self.command);
+        super::own_process_group(&mut cmd);
         cmd.current_dir(std::env::temp_dir());
         for feature in DISABLED_FEATURES {
             cmd.arg("-c").arg(format!("features.{feature}=false"));
@@ -519,13 +520,13 @@ impl CliCodexProvider {
                 _ = async {
                     tokio::time::sleep_until(cancel_deadline.expect("guarded deadline")).await;
                 }, if cancel_deadline.is_some() => {
-                    let _ = child.start_kill();
+                    super::kill_tree(&mut child);
                     break;
                 }
             }
         }
 
-        let _ = child.start_kill();
+        super::kill_tree(&mut child);
         let status = child.wait().await.ok();
         let stderr = match stderr_handle {
             Some(handle) => handle.await.unwrap_or_default(),

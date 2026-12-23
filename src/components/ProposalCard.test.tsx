@@ -1,8 +1,8 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { vaultService } from '../services/vault';
-import { proposedPath } from '../services/proposals';
-import { ProposalCard } from './ProposalCard';
+import { proposedPath, proposedThread } from '../services/proposals';
+import { ProposalCard, ThreadProposalCard } from './ProposalCard';
 
 const fetchMock = vi.fn();
 
@@ -114,4 +114,52 @@ it('recognizes skill proposals but not note writes', () => {
   expect(proposedPath({ type: 'write_file', input: { path: 'notes/x.md', content }, result: 'Proposed a change to notes/x.md.' })).toBeNull();
   // The old denial, from before skill proposals existed.
   expect(proposedPath({ type: 'write_file', input: { path: skill, content }, result: 'Access denied: write…', isError: true })).toBeNull();
+});
+
+const threadTool = {
+  type: 'spawn_thread',
+  input: { title: 'Research', brief: 'Look into the private plan', model: 'openrouter/cloud' },
+  result: 'Proposed a thread on openrouter/cloud. It has NOT been started: the brief would go to a cloud model.',
+};
+
+it('recognizes a thread waiting for approval, but not one that started', () => {
+  expect(proposedThread(threadTool)).toEqual({
+    title: 'Research', brief: 'Look into the private plan', model: 'openrouter/cloud',
+  });
+  expect(proposedThread({ ...threadTool, result: 'Started thread [[conversations/x]] on mlx/q.' })).toBeNull();
+  expect(proposedThread({ ...threadTool, isError: true })).toBeNull();
+  // The result must name the model in the input: what was approved is what runs.
+  expect(proposedThread({ ...threadTool, input: { ...threadTool.input, model: 'openrouter/other' } })).toBeNull();
+  expect(proposedPath(threadTool)).toBeNull();
+  // spawn_thread trims the model before naming it in its result.
+  expect(proposedThread({ ...threadTool, input: { ...threadTool.input, model: 'openrouter/cloud ' } })?.model)
+    .toBe('openrouter/cloud');
+});
+
+it('shows the exact brief and starts the thread only when approved', async () => {
+  fetchMock.mockResolvedValue({ ok: true, status: 200, json: async () => ({ decision: 'accepted' }) });
+  render(
+    <ThreadProposalCard conversationId="c1" messageId="m1" toolIndex={0} proposal={proposedThread(threadTool)!} />,
+  );
+  expect(screen.getByText('Look into the private plan')).toBeTruthy();
+  expect(screen.getByText('openrouter/cloud')).toBeTruthy();
+  expect(fetchMock).not.toHaveBeenCalled();
+
+  fireEvent.click(screen.getByRole('button', { name: 'Approve' }));
+  await screen.findByText('Thread started.');
+  expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({
+    conversationId: 'c1', messageId: 'm1', toolIndex: 0, accept: true,
+  });
+});
+
+it('keeps a thread proposal open when the server refuses to start it', async () => {
+  fetchMock.mockResolvedValue({
+    ok: false, status: 409, json: async () => ({ error: '3 threads are already running.' }),
+  });
+  render(
+    <ThreadProposalCard conversationId="c1" messageId="m1" toolIndex={0} proposal={proposedThread(threadTool)!} />,
+  );
+  fireEvent.click(screen.getByRole('button', { name: 'Approve' }));
+  await waitFor(() => expect(screen.getByText('3 threads are already running.')).toBeTruthy());
+  expect(screen.getByRole('button', { name: 'Approve' })).toBeTruthy();
 });

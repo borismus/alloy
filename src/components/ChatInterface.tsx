@@ -1,8 +1,8 @@
 import React, { useState, useRef, useEffect, useLayoutEffect, forwardRef, useImperativeHandle, useCallback, useMemo } from 'react';
 import { Conversation, Message, ModelInfo, Attachment, PendingAttachment, getProviderFromModel } from '../types';
 import { toPendingAttachments } from '../utils/attachments';
-import { proposedPath } from '../services/proposals';
-import { ProposalCard } from './ProposalCard';
+import { proposedPath, proposedThread } from '../services/proposals';
+import { ProposalCard, ThreadProposalCard } from './ProposalCard';
 import { generateMessageId } from '../utils/ids';
 import { chooseDefaultModel, modelDisplayName, providerLabel } from '../utils/models';
 import { useConversationStreaming } from '../hooks/useConversationStreaming';
@@ -340,6 +340,19 @@ export const ChatInterface = forwardRef<ChatInterfaceHandle, ChatInterfaceProps>
             partialReasoning={message.partialReasoning}
           />
           {message.id && message.toolUse?.map((tool, toolIndex) => {
+            const thread = proposedThread(tool);
+            if (thread) {
+              return (
+                <ThreadProposalCard
+                  key={`proposal-${toolIndex}`}
+                  conversationId={conversation.id}
+                  messageId={message.id!}
+                  toolIndex={toolIndex}
+                  proposal={thread}
+                  decision={tool.proposal}
+                />
+              );
+            }
             const path = proposedPath(tool);
             return path && (
               <ProposalCard

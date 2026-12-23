@@ -160,6 +160,7 @@ impl EmbeddedServer {
         }
 
         let config_reload_task = crate::live_config::spawn_reloader(state.clone());
+        crate::threads::spawn_recovery(state.threads.clone());
         let scheduler_task = spawn_scheduler(state);
         {
             let mut inner = self.inner.lock().unwrap();
@@ -348,18 +349,29 @@ pub(crate) async fn build_app_state(vault_path: &Path) -> Result<AppState, Embed
     let tasks = Arc::new(SchedulerHandle::new());
     let runner_host = Arc::new(crate::host::current_hostname());
     let share_on_network = Arc::new(std::sync::atomic::AtomicBool::new(snapshot.config.share_on_network));
+    let live = Arc::new(LiveConfig::new(snapshot));
+    // Populated once the listener binds (see `bind_listener`).
+    let self_base_url = Arc::new(std::sync::RwLock::new(None));
+    let threads = crate::threads::ThreadRuntime::new(
+        vault.clone(),
+        sessions.clone(),
+        live.clone(),
+        model_cache.clone(),
+        self_base_url.clone(),
+        runner_host.clone(),
+    );
 
     Ok(AppState {
         vault,
         watcher,
         sessions,
-        live: Arc::new(LiveConfig::new(snapshot)),
+        live,
         share_on_network,
         model_cache,
         tasks,
         runner_host,
-        // Populated once the listener binds (see `bind_listener`).
-        self_base_url: Arc::new(std::sync::RwLock::new(None)),
+        self_base_url,
+        threads,
     })
 }
 

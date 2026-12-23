@@ -475,6 +475,28 @@ pub trait Provider: Send + Sync {
 
 pub type ProviderArc = Arc<dyn Provider>;
 
+/// Start a CLI provider in its own process group, so that stopping it (Stop
+/// in the client, or a thread's timeout) can end everything it started, not
+/// just the CLI itself.
+pub(crate) fn own_process_group(cmd: &mut tokio::process::Command) {
+    #[cfg(unix)]
+    cmd.process_group(0);
+}
+
+/// Kill a CLI provider and every process it started: its whole process group
+/// (see [`own_process_group`]).
+pub(crate) fn kill_tree(child: &mut tokio::process::Child) {
+    #[cfg(unix)]
+    if let Some(pid) = child.id() {
+        // SAFETY: `killpg` only sends a signal. The group id is the child's
+        // pid, which `own_process_group` made the leader of a new group.
+        unsafe {
+            libc::killpg(pid as libc::pid_t, libc::SIGKILL);
+        }
+    }
+    let _ = child.start_kill();
+}
+
 /// Provider-id prefixes the SPA emits in model keys. Kept in sync with
 /// `ProviderType` in [src/types/index.ts](src/types/index.ts). Used by
 /// `resolve()` to distinguish "user wrote a bad model id with a real
@@ -504,6 +526,14 @@ impl ProviderRegistry {
         Self {
             by_id: HashMap::from([(id.to_string(), provider)]),
             default_id: Some(id.to_string()),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn from_test_providers(providers: &[(&str, ProviderArc)]) -> Self {
+        Self {
+            by_id: providers.iter().map(|(id, p)| (id.to_string(), p.clone())).collect(),
+            default_id: providers.first().map(|(id, _)| id.to_string()),
         }
     }
 
@@ -899,4 +929,33 @@ mod tests {
         };
         assert!(err.contains("No providers configured"), "{err}");
     }
+
+    /// Stop must not leave behind what a CLI started: a shell's background
+    /// child dies with it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn killing_a_cli_kills_the_processes_it_started() {
+        use tokio::io::AsyncBufReadExt;
+        let mut cmd = tokio::process::Command::new("sh");
+        cmd.arg("-c").arg("sleep 30 & echo $!; wait").stdout(std::process::Stdio::piped());
+        own_process_group(&mut cmd);
+        let mut child = cmd.spawn().unwrap();
+        let stdout = child.stdout.take().unwrap();
+        let mut lines = tokio::io::BufReader::new(stdout).lines();
+        let grandchild: libc::pid_t = lines.next_line().await.unwrap().unwrap().trim().parse().unwrap();
+        let alive = |pid: libc::pid_t| unsafe { libc::kill(pid, 0) == 0 };
+        assert!(alive(grandchild));
+
+        kill_tree(&mut child);
+        let _ = child.wait().await;
+        // The grandchild is reparented and reaped by init; give it a moment.
+        for _ in 0..100 {
+            if !alive(grandchild) {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        panic!("the CLI's child process {grandchild} outlived it");
+    }
+
 }
