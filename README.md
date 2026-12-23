@@ -93,7 +93,19 @@ best-effort.
 | `web_fetch` | Extract readable Markdown or text from URLs |
 | `web_search` | Search the web through Serper |
 | `use_skill` | Load another skill on-demand |
-| `spawn_subagent` | Run 1-3 parallel sub-agents |
+| `spawn_thread` | Start a background thread: a new conversation that works on a task and reports back |
+
+### Threads
+
+In a chat, a model can hand a self-contained task to a **thread** with
+`spawn_thread`. The thread is an ordinary conversation in your list, running
+in the background on the chat's model (or the default, or a favorite). Its
+first message is the brief the model wrote, with a link back to the chat; it
+doesn't see the chat itself. It has every tool except `spawn_thread`. When it
+finishes or fails, a short summary and its link are posted in the chat, which
+doesn't start a reply. Up to three threads run at once, each for at most 30
+minutes. Stop in the thread ends it, along with anything its CLI started. A
+thread still running when Alloy quits is marked failed at the next start.
 
 ### Web Search Setup
 
@@ -111,7 +123,7 @@ retry twice before becoming visible errors, without changing providers or
 falling back from local to cloud.
 
 Unattended runs favour completeness over latency, so they get their own limits —
-more tool rounds, web searches, sub-agents, and reply tokens than an interactive
+more tool rounds, web searches, and reply tokens than an interactive
 chat. Cron and **Run now** resolve identical limits. Tune them globally with
 `taskExecution` in `config.yaml`, or per task with an `execution:` block; both
 are clamped, so a generous value can never become an unbounded one.
@@ -123,7 +135,7 @@ it directly at any time. A model can't change it on its own: when it wants to,
 the conversation shows the proposed change, and nothing is written until you
 accept it. Accepted changes keep a backup of the previous version (see
 [TROUBLESHOOTING.md](TROUBLESHOOTING.md#restoring-memorymd-after-a-bad-write)).
-Scheduled tasks and sub-agents can't propose memory changes.
+Scheduled tasks can't propose memory changes.
 
 ## Privacy and local models
 
@@ -154,6 +166,11 @@ exist is skipped with a warning in the log. Privacy then follows the data:
 - **A conversation that reads local-only material is marked private** and stays
   that way. Cloud models can't read it from the vault, and switching it to a
   cloud model asks first.
+- **A thread never gets more access than the chat that started it.** A cloud
+  chat's thread on a local model runs with cloud access. A local chat may start
+  a thread on a cloud model only after you approve the exact brief it would
+  send; a thread between two local or two cloud models starts without asking.
+  A thread that read private material marks its parent private too.
 - **A note written after reading private material is marked private**
   (`private: true` in its frontmatter), so a summary can't become a
   cloud-readable copy. Cloud models can't read private notes.
