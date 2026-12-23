@@ -91,7 +91,9 @@ impl ExecutionPolicy {
     /// (possibly configured) values, whose default already accounts for
     /// locality in [`Self::task`].
     pub fn for_locality(self, model_is_local: bool) -> Self {
-        if model_is_local && !self.is_task {
+        // Only a chat's policy is settled here. A task's or a thread's was
+        // resolved for its model already, configured overrides included.
+        if model_is_local && self == Self::interactive() {
             Self {
                 max_output_tokens: LOCAL_MAX_OUTPUT_TOKENS,
                 ..self
@@ -167,6 +169,19 @@ impl ExecutionPolicy {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_local_thread_keeps_its_configured_output_cap() {
+        let global = ExecutionOverrides { max_output_tokens: Some(4_096), ..Default::default() };
+        let thread = ExecutionPolicy::thread(&global, true);
+        assert_eq!(thread.max_output_tokens, 4_096);
+        assert_eq!(thread.for_locality(true).max_output_tokens, 4_096);
+        // A local chat still gets the larger local budget.
+        assert_eq!(
+            ExecutionPolicy::interactive().for_locality(true).max_output_tokens,
+            LOCAL_MAX_OUTPUT_TOKENS
+        );
+    }
 
     #[test]
     fn interactive_policy_limits() {

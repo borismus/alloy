@@ -37,8 +37,11 @@ export function proposedThread(tool: ToolUse): ThreadProposal | null {
   if (!isThread || tool.isError || typeof brief !== 'string' || !brief.trim() || typeof model !== 'string') {
     return null;
   }
-  if (!tool.result?.startsWith(`Proposed a thread on ${model}.`)) return null;
-  return { title: typeof title === 'string' ? title : '', brief, model };
+  // Trimmed as spawn_thread trims it, or a model with a stray space would
+  // never match the result that names it, and no card would show.
+  const normalized = model.trim();
+  if (!tool.result?.startsWith(`Proposed a thread on ${normalized}.`)) return null;
+  return { title: typeof title === 'string' ? title.trim() : '', brief, model: normalized };
 }
 
 /** Accept (write it, or start the thread) or reject a proposal. */

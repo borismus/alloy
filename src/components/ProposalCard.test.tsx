@@ -131,6 +131,9 @@ it('recognizes a thread waiting for approval, but not one that started', () => {
   // The result must name the model in the input: what was approved is what runs.
   expect(proposedThread({ ...threadTool, input: { ...threadTool.input, model: 'openrouter/other' } })).toBeNull();
   expect(proposedPath(threadTool)).toBeNull();
+  // spawn_thread trims the model before naming it in its result.
+  expect(proposedThread({ ...threadTool, input: { ...threadTool.input, model: 'openrouter/cloud ' } })?.model)
+    .toBe('openrouter/cloud');
 });
 
 it('shows the exact brief and starts the thread only when approved', async () => {

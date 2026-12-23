@@ -42,7 +42,7 @@ use crate::{
     streaming::{self, Session, SessionEvent, SessionRegistry, SessionStatus, StartParams},
     tools::{input_string, ToolContext, ToolRegistry},
     vault::Vault,
-    vault_writer::{self, NewThread},
+    vault_writer::{self, LastMessage, NewThread},
 };
 
 /// Threads one server runs at once.
@@ -186,13 +186,22 @@ impl ThreadRuntime {
         let parent_file = vault_writer::find_conversation_file(&self.vault, &spec.parent_id)
             .await
             .map_err(|e| format!("The conversation starting this thread isn't saved yet: {e}"))?;
-        let parent_path = conversation_path(&parent_file);
+        let snapshot = self.live.snapshot();
+        let runs_locally = crate::local::model_is_local(&snapshot.config, &spec.model);
+        // The file name carries the parent's title, which a cloud model wasn't
+        // shown when the brief was approved: link it by id alone (the client
+        // resolves either).
+        let parent_link = if runs_locally {
+            conversation_path(&parent_file)
+        } else {
+            format!("conversations/{}", spec.parent_id)
+        };
         let private = spec.private
             || crate::tools::conversation_privacy::is_marked_private(&parent_file);
 
         let message_id = new_message_id();
         let content = format!(
-            "{}\n\n---\nStarted as a thread from [[{parent_path}]].",
+            "{}\n\n---\nStarted as a thread from [[{parent_link}]].",
             spec.brief.trim()
         );
         let file = vault_writer::create_thread_conversation(
@@ -212,8 +221,6 @@ impl ThreadRuntime {
         .map_err(|e| format!("Couldn't create the thread's conversation: {e}"))?;
         let path = conversation_path(&file);
 
-        let snapshot = self.live.snapshot();
-        let runs_locally = crate::local::model_is_local(&snapshot.config, &spec.model);
         let params = StartParams {
             session_id: format!("thread-{id}"),
             conversation_id: id.to_string(),
@@ -226,7 +233,7 @@ impl ThreadRuntime {
                 attachments: Vec::new(),
                 sent_at: Some(chrono::Local::now().format("%a, %b %-d, %Y, %-I:%M %p").to_string()),
             }],
-            system_prompt: Some(system_prompt(&self.vault, &snapshot.tools.skills, &path, &parent_path)),
+            system_prompt: Some(system_prompt(&self.vault, &snapshot.tools.skills, &path, &parent_link)),
             // The title is the one the model gave; don't replace it.
             is_first_message: false,
             user_message_content: content,
@@ -296,7 +303,22 @@ impl ThreadRuntime {
             }
         }
         self.running.lock().unwrap().remove(&child.id);
+        self.report(child, &outcome).await;
+        tracing::info!("thread {} {status}", child.id);
+    }
 
+    /// Post a finished thread's outcome in its parent, once. The thread is
+    /// marked reported after, so if Alloy quits first (the parent may be busy
+    /// for a while) the next start posts it instead.
+    async fn report(&self, child: &Child, outcome: &Outcome) {
+        match vault_writer::has_thread_notice(&self.vault, &child.parent_id, &child.id).await {
+            Ok(false) => {}
+            // Already posted, or the parent is gone: nothing left to do.
+            Ok(true) | Err(_) => {
+                let _ = vault_writer::mark_thread_reported(&self.vault, &child.id).await;
+                return;
+            }
+        }
         // What the thread saw reaches the parent through the summary, so a
         // private thread marks its parent too.
         let private = match vault_writer::find_conversation_file(&self.vault, &child.id).await {
@@ -309,16 +331,32 @@ impl ThreadRuntime {
         while self.sessions.is_streaming(&child.parent_id) && waited.elapsed() < PARENT_WAIT {
             tokio::time::sleep(Duration::from_millis(250)).await;
         }
-        let notice = notice(&child.path, &outcome);
-        if let Err(e) =
-            vault_writer::append_notice(&self.vault, &child.parent_id, "assistant", &notice, private).await
-        {
-            tracing::warn!("thread {}: couldn't post its outcome to {}: {e}", child.id, child.parent_id);
+        let notice = notice(&child.path, outcome);
+        match vault_writer::append_notice(&self.vault, &child.parent_id, "assistant", &notice, private).await {
+            Ok(()) => {
+                if let Err(e) = vault_writer::mark_thread_reported(&self.vault, &child.id).await {
+                    tracing::warn!("thread {}: couldn't mark it reported: {e}", child.id);
+                }
+            }
+            Err(e) => {
+                tracing::warn!("thread {}: couldn't post its outcome to {}: {e}", child.id, child.parent_id)
+            }
         }
-        tracing::info!("thread {} {status}", child.id);
     }
 
-    /// Mark the threads this host left running as failed. Run once at startup,
+    /// A finished thread's outcome, read back from its conversation.
+    async fn recorded_outcome(&self, id: &str, status: &str) -> Outcome {
+        let last = vault_writer::last_message(&self.vault, id).await.ok().flatten();
+        match (status, last) {
+            ("done", Some(m)) if m.role == "assistant" => Outcome::Done(m.content),
+            (_, Some(m)) if m.role == "log" => Outcome::CutShort(m.content),
+            (_, Some(LastMessage { error: Some(error), .. })) => Outcome::Errored(error),
+            _ => Outcome::Errored("The thread failed.".into()),
+        }
+    }
+
+    /// Mark the threads this host left running as failed, and report finished
+    /// ones whose outcome never reached their parent. Run once at startup,
     /// before any thread can start; one that is running is never touched.
     pub async fn recover_interrupted(&self) -> anyhow::Result<usize> {
         let dir = self.vault.resolve("conversations")?;
@@ -333,7 +371,7 @@ impl ThreadRuntime {
                 continue;
             }
             let Some(header) = read_header(&file) else { continue };
-            let (Some(parent_id), Some("running"), Some(host)) = (
+            let (Some(parent_id), Some(status), Some(host)) = (
                 header.parent_id,
                 header.thread_status.as_deref(),
                 header.thread_host.as_deref(),
@@ -343,17 +381,25 @@ impl ThreadRuntime {
             if host != self.host.as_str() || self.running.lock().unwrap().contains(&header.id) {
                 continue;
             }
-            tracing::warn!("thread {} was interrupted; marking it failed", header.id);
             let child = Child {
                 id: header.id,
                 parent_id,
                 path: conversation_path(&file),
             };
-            self.finish(
-                &child,
-                Outcome::CutShort("Interrupted: Alloy stopped while this thread was running.".into()),
-            )
-            .await;
+            if status == "running" {
+                tracing::warn!("thread {} was interrupted; marking it failed", child.id);
+                self.finish(
+                    &child,
+                    Outcome::CutShort("Interrupted: Alloy stopped while this thread was running.".into()),
+                )
+                .await;
+            } else if header.thread_reported != Some(true) {
+                tracing::warn!("thread {} {status} but wasn't reported; reporting it", child.id);
+                let outcome = self.recorded_outcome(&child.id, status).await;
+                self.report(&child, &outcome).await;
+            } else {
+                continue;
+            }
             recovered += 1;
         }
         Ok(recovered)
@@ -444,7 +490,7 @@ fn system_prompt(
     vault: &Vault,
     skills: &crate::skill_registry::SkillRegistry,
     path: &str,
-    parent_path: &str,
+    parent_link: &str,
 ) -> String {
     let mut prompt = format!(
         "Current date: {}\n\
@@ -464,7 +510,7 @@ fn system_prompt(
          When writing notes with provenance markers, use: `&[[{path}]]`\n\n\
          # Background Thread\n\n\
          You are running as a background thread, started from another conversation \
-         (`{parent_path}`) to do the task in the first message. Nobody is watching while you \
+         (`{parent_link}`) to do the task in the first message. Nobody is watching while you \
          work, so don't stop to ask questions: make reasonable assumptions, say what they were, \
          and finish the task. Begin your final reply with one or two sentences summing up the \
          outcome; they are posted back to the conversation that started you.\n\n"
@@ -495,6 +541,8 @@ struct Header {
     thread_status: Option<String>,
     #[serde(rename = "threadHost")]
     thread_host: Option<String>,
+    #[serde(rename = "threadReported")]
+    thread_reported: Option<bool>,
 }
 
 /// A conversation's metadata, from the block before `messages:`.
@@ -651,6 +699,8 @@ mod tests {
         script: Script,
         /// Tool names offered on the first request.
         offered: Arc<Mutex<Vec<String>>>,
+        /// Everything the first request sent, system prompt included.
+        sent: Arc<Mutex<String>>,
     }
 
     #[async_trait]
@@ -660,6 +710,7 @@ mod tests {
                 let mut offered = self.offered.lock().unwrap();
                 if offered.is_empty() {
                     *offered = req.tools.iter().map(|t| t.name.clone()).collect();
+                    *self.sent.lock().unwrap() = format!("{:?}", req.messages);
                 }
             }
             let answer = |content: String| StreamResult {
@@ -703,6 +754,7 @@ mod tests {
         runtime: Arc<ThreadRuntime>,
         tools: Arc<ToolRegistry>,
         offered: Arc<Mutex<Vec<String>>>,
+        sent: Arc<Mutex<String>>,
     }
 
     const HOST: &str = "this-host";
@@ -727,9 +779,11 @@ mod tests {
         .unwrap();
 
         let offered = Arc::new(Mutex::new(Vec::new()));
+        let sent = Arc::new(Mutex::new(String::new()));
         let provider: crate::providers::ProviderArc = Arc::new(ScriptedProvider {
             script,
             offered: offered.clone(),
+            sent: sent.clone(),
         });
         let providers = ProviderRegistry::from_test_providers(&[
             ("cloud", provider.clone()),
@@ -780,7 +834,7 @@ mod tests {
             unsettled: AtomicUsize::new(0),
             timeout,
         };
-        Harness { dir, runtime: Arc::new(runtime), tools, offered }
+        Harness { dir, runtime: Arc::new(runtime), tools, offered, sent }
     }
 
     impl Harness {
@@ -868,11 +922,11 @@ mod tests {
         assert_eq!(thread["title"].as_str(), Some("Check the plan"));
         assert_eq!(thread["model"].as_str(), Some("cloud/model"));
         let messages = h.messages(&id);
-        // The brief is the first message, with a link to the parent and
-        // nothing of its history.
+        // The brief is the first message, with a link to the parent (by id:
+        // this thread runs on a cloud model) and nothing of its history.
         let brief = messages[0]["content"].as_str().unwrap();
         assert!(brief.starts_with("Read notes/plan.md"), "{brief}");
-        assert!(brief.contains("[[conversations/parent-planning]]"), "{brief}");
+        assert!(brief.contains("[[conversations/parent]]"), "{brief}");
         assert!(!brief.contains("own history"), "{brief}");
         // It called read_file and got the note.
         assert_eq!(messages[1]["content"].as_str(), Some("read: the plan is tea"));
@@ -986,7 +1040,8 @@ mod tests {
         };
         std::fs::write(conversations.join("mine-t.yaml"), thread("mine", "running", HOST)).unwrap();
         std::fs::write(conversations.join("other-t.yaml"), thread("other", "running", "other-host")).unwrap();
-        std::fs::write(conversations.join("old-t.yaml"), thread("old", "done", HOST)).unwrap();
+        let reported = thread("old", "done", HOST).replace("messages:", "threadReported: true\nmessages:");
+        std::fs::write(conversations.join("old-t.yaml"), reported).unwrap();
 
         assert_eq!(h.runtime.recover_interrupted().await.unwrap(), 1);
 
@@ -1073,6 +1128,87 @@ mod tests {
         assert!(!choices.contains("expensive"), "{choices}");
         // Everything else is the ordinary catalog.
         assert_eq!(tools.len(), crate::types::builtin_tools().len());
+    }
+
+    /// The cloud model was approved to see the brief, not the title of the
+    /// local conversation it came from, which the parent's file name carries.
+    #[tokio::test]
+    async fn a_cloud_thread_is_not_told_its_parents_title() {
+        let h = harness(Script::Answer("done"), TIMEOUT);
+        let spec = |model: &str| ThreadSpec {
+            parent_id: "parent".into(),
+            title: "Look it up".into(),
+            brief: "Find the answer".into(),
+            model: model.into(),
+            cloud_trust_only: true,
+            private: false,
+        };
+        let cloud = h.runtime.spawn(spec("cloud/favorite")).await.unwrap();
+        h.settle().await;
+        let sent = h.sent.lock().unwrap().clone();
+        assert!(sent.contains("[[conversations/parent]]"), "{sent}");
+        assert!(!sent.to_lowercase().contains("planning"), "{sent}");
+        let brief = h.messages(&cloud.id)[0]["content"].as_str().unwrap().to_string();
+        assert!(!brief.contains("planning"), "{brief}");
+
+        // A local thread links to it by name, as before.
+        let local = h.runtime.spawn(spec("mlx/q")).await.unwrap();
+        h.settle().await;
+        let brief = h.messages(&local.id)[0]["content"].as_str().unwrap().to_string();
+        assert!(brief.contains("[[conversations/parent-planning]]"), "{brief}");
+    }
+
+    /// Two threads finishing at once used to each write the parent back with
+    /// only their own notice, so one was lost.
+    #[tokio::test]
+    async fn threads_finishing_together_both_reach_the_parent() {
+        let h = harness(Script::Answer("done"), TIMEOUT);
+        let notices = (0..20).map(|i| {
+            let vault = h.runtime.vault.clone();
+            tokio::spawn(async move {
+                vault_writer::append_notice(&vault, "parent", "assistant", &format!("notice {i}"), false)
+                    .await
+                    .unwrap()
+            })
+        });
+        for notice in notices.collect::<Vec<_>>() {
+            notice.await.unwrap();
+        }
+        assert_eq!(h.messages("parent").len(), 21);
+    }
+
+    /// Alloy quit after a thread finished but before its parent heard: the
+    /// next start posts the outcome, and only once.
+    #[tokio::test]
+    async fn an_outcome_that_never_reached_the_parent_is_posted_after_a_restart() {
+        let h = harness(Script::Answer("unused"), TIMEOUT);
+        let conversations = h.dir.path().join("conversations");
+        std::fs::write(
+            conversations.join("t1-lookup.yaml"),
+            format!(
+                "id: t1\ntitle: Lookup\nmodel: cloud/model\ncreated: x\nupdated: x\nparentId: parent\n\
+                 threadStatus: done\nthreadHost: {HOST}\nmessages:\n- id: m1\n  role: user\n  content: B\n\
+                 - id: m2\n  role: assistant\n  content: The answer is 42.\n"
+            ),
+        )
+        .unwrap();
+
+        assert_eq!(h.runtime.recover_interrupted().await.unwrap(), 1);
+        let parent = h.messages("parent");
+        assert_eq!(parent.len(), 2);
+        let notice = parent[1]["content"].as_str().unwrap();
+        assert!(notice.starts_with("**Thread finished:** [[conversations/t1-lookup]]"), "{notice}");
+        assert!(notice.contains("The answer is 42."), "{notice}");
+        assert_eq!(h.conversation("t1")["threadReported"].as_bool(), Some(true));
+
+        // Posted but not yet marked (Alloy quit in between): not posted again.
+        let file = conversations.join("t1-lookup.yaml");
+        let text = std::fs::read_to_string(&file).unwrap().replace("threadReported: true\n", "");
+        std::fs::write(&file, text).unwrap();
+        assert_eq!(h.runtime.recover_interrupted().await.unwrap(), 1);
+        assert_eq!(h.messages("parent").len(), 2);
+        assert_eq!(h.conversation("t1")["threadReported"].as_bool(), Some(true));
+        assert_eq!(h.runtime.recover_interrupted().await.unwrap(), 0);
     }
 
     #[test]
