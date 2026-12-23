@@ -63,10 +63,10 @@ async fn handle(
     match method {
         "initialize" => rpc_ok(id, initialize_result(req.get("params"))),
         "tools/list" => {
-            let max_subagents = authorize(&state.sessions, &q)
-                .map(|ctx| ctx.execution_policy.max_subagents)
-                .unwrap_or(crate::execution_policy::INTERACTIVE_MAX_SUBAGENTS);
-            rpc_ok(id, json!({ "tools": tool_list(max_subagents) }))
+            // The same set the tool loop would offer this session: a thread
+            // gets every tool but `spawn_thread`.
+            let can_spawn_threads = authorize(&state.sessions, &q).is_some_and(|ctx| ctx.thread.is_some());
+            rpc_ok(id, json!({ "tools": tool_list(can_spawn_threads) }))
         }
         "tools/call" => {
             // Authenticate this session before doing any work.
@@ -144,7 +144,7 @@ fn authorize(sessions: &SessionRegistry, q: &McpQuery) -> Option<ToolContext> {
     Some(ToolContext {
         message_id: Some(inner.assistant_message_id.clone()),
         conversation_id: Some(format!("conversations/{}", inner.conversation_id)),
-        inside_subagent: false,
+        thread: inner.thread.clone(),
         // The MCP bridge serves the Claude Code CLI provider, which is cloud —
         // never grant it private-mount access.
         model_is_local: false,
@@ -156,9 +156,9 @@ fn authorize(sessions: &SessionRegistry, q: &McpQuery) -> Option<ToolContext> {
     })
 }
 
-/// Map `builtin_tools()` to MCP tool descriptors (`inputSchema`, camelCase).
-fn tool_list(max_subagents: u32) -> Vec<Value> {
-    crate::types::builtin_tools_with_subagent_limit(max_subagents)
+/// Map the session's tools to MCP tool descriptors (`inputSchema`, camelCase).
+fn tool_list(can_spawn_threads: bool) -> Vec<Value> {
+    crate::streaming::tools_for_stream(true, can_spawn_threads)
         .into_iter()
         .map(|t| {
             json!({
@@ -239,7 +239,7 @@ mod tests {
         let ctx = ToolContext {
             message_id: Some("m".into()),
             conversation_id: Some("conversations/c".into()),
-            inside_subagent: false,
+            thread: None,
             model_is_local: false,
             execution_policy: crate::execution_policy::ExecutionPolicy::interactive(),
             memory_read_this_turn: Default::default(),
@@ -258,7 +258,7 @@ mod tests {
         let ctx = ToolContext {
             message_id: None,
             conversation_id: None,
-            inside_subagent: false,
+            thread: None,
             model_is_local: false,
             execution_policy: crate::execution_policy::ExecutionPolicy::interactive(),
             memory_read_this_turn: Default::default(),
@@ -282,8 +282,18 @@ mod tests {
 
     #[test]
     fn tool_list_exposes_builtins_as_mcp_schemas() {
-        let tools = tool_list(crate::execution_policy::INTERACTIVE_MAX_SUBAGENTS);
+        let tools = tool_list(true);
         assert_eq!(tools.len(), crate::types::builtin_tools().len());
+        // A thread's Claude Code run gets the same Alloy tools, read_file
+        // included, but cannot start threads of its own.
+        let thread_tools = tool_list(false);
+        let names = |list: &[Value]| -> Vec<String> {
+            list.iter().filter_map(|t| t["name"].as_str().map(str::to_string)).collect()
+        };
+        assert!(names(&tools).contains(&"spawn_thread".to_string()));
+        assert!(!names(&thread_tools).contains(&"spawn_thread".to_string()));
+        assert!(names(&thread_tools).contains(&"read_file".to_string()));
+        assert_eq!(thread_tools.len(), tools.len() - 1);
         // Every entry has the MCP shape: name, description, camelCase inputSchema.
         for t in &tools {
             assert!(t.get("name").and_then(Value::as_str).is_some());

@@ -22,6 +22,7 @@ pub mod routes;
 pub mod skill_registry;
 pub mod streaming;
 pub mod tasks;
+pub mod threads;
 pub mod tool_loop;
 pub mod tools;
 pub mod turn_budget;
@@ -65,6 +66,9 @@ pub struct AppState {
     /// once the listener binds. The `claude-cli` provider needs it to point the
     /// Claude Code MCP client back at our `/api/mcp` endpoint. `None` until bound.
     pub self_base_url: Arc<RwLock<Option<String>>>,
+    /// Background threads started with `spawn_thread`: the running set, the
+    /// limit and the timeout.
+    pub threads: Arc<crate::threads::ThreadRuntime>,
 }
 
 pub fn build_router(state: AppState) -> Router {

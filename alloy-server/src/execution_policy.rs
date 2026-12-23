@@ -15,7 +15,6 @@ use serde::{Deserialize, Serialize};
 /// overflowing the model's window, so this only guards runaway loops and cost.
 pub const INTERACTIVE_MAX_ITERATIONS: u32 = 20;
 pub const INTERACTIVE_MAX_WEB_SEARCHES: u32 = 3;
-pub const INTERACTIVE_MAX_SUBAGENTS: u32 = 3;
 pub const INTERACTIVE_MAX_OUTPUT_TOKENS: u32 = 8_192;
 /// Local models get the largest reply budget, in chat and in tasks. Their
 /// tokens cost nothing, and a reasoning model's hidden thinking counts against
@@ -30,12 +29,10 @@ pub const INTERACTIVE_CLI_AGENT_TURNS: u32 = 20;
 
 pub const TASK_MAX_ITERATIONS: u32 = 30;
 pub const TASK_MAX_WEB_SEARCHES: u32 = 10;
-pub const TASK_MAX_SUBAGENTS: u32 = 6;
 pub const TASK_MAX_OUTPUT_TOKENS: u32 = 16_384;
 
 const HARD_MAX_ITERATIONS: u32 = 100;
 const HARD_MAX_WEB_SEARCHES: u32 = 50;
-const HARD_MAX_SUBAGENTS: u32 = 12;
 const HARD_MAX_OUTPUT_TOKENS: u32 = 32_768;
 const MIN_OUTPUT_TOKENS: u32 = 1_024;
 
@@ -49,8 +46,6 @@ pub struct ExecutionOverrides {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_web_searches: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_subagents: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_output_tokens: Option<u32>,
 }
 
@@ -58,7 +53,6 @@ impl ExecutionOverrides {
     pub fn is_empty(&self) -> bool {
         self.max_iterations.is_none()
             && self.max_web_searches.is_none()
-            && self.max_subagents.is_none()
             && self.max_output_tokens.is_none()
     }
 }
@@ -68,7 +62,6 @@ impl ExecutionOverrides {
 pub struct ExecutionPolicy {
     pub max_iterations: u32,
     pub max_web_searches: u32,
-    pub max_subagents: u32,
     pub max_output_tokens: u32,
     /// Provider-owned loops (currently Claude Code) need a separate resolved
     /// value so the interactive path can retain its historical 20-turn limit.
@@ -87,7 +80,6 @@ impl ExecutionPolicy {
         Self {
             max_iterations: INTERACTIVE_MAX_ITERATIONS,
             max_web_searches: INTERACTIVE_MAX_WEB_SEARCHES,
-            max_subagents: INTERACTIVE_MAX_SUBAGENTS,
             max_output_tokens: INTERACTIVE_MAX_OUTPUT_TOKENS,
             cli_agent_turns: INTERACTIVE_CLI_AGENT_TURNS,
             is_task: false,
@@ -136,12 +128,6 @@ impl ExecutionPolicy {
             TASK_MAX_WEB_SEARCHES,
         )
         .clamp(1, HARD_MAX_WEB_SEARCHES);
-        let max_subagents = pick(
-            task.max_subagents,
-            global.max_subagents,
-            TASK_MAX_SUBAGENTS,
-        )
-        .clamp(1, HARD_MAX_SUBAGENTS);
         let max_output_tokens = pick(
             task.max_output_tokens,
             global.max_output_tokens,
@@ -156,12 +142,24 @@ impl ExecutionPolicy {
         Self {
             max_iterations,
             max_web_searches,
-            max_subagents,
             max_output_tokens,
             // `maxIterations` is the closest provider-neutral meaning for a CLI
             // that owns its loop. Interactive remains 20 via `interactive()`.
             cli_agent_turns: max_iterations,
             is_task: true,
+        }
+    }
+}
+
+impl ExecutionPolicy {
+    /// A background thread (see `crate::threads`) works unattended for up to
+    /// half an hour, so it gets a task's limits. It is still a conversation the
+    /// user can open, though, so it is not a task: memory and skill proposals
+    /// stay possible there, because the user can approve them in the thread.
+    pub fn thread(global: &ExecutionOverrides, model_is_local: bool) -> Self {
+        Self {
+            is_task: false,
+            ..Self::task(global, None, model_is_local)
         }
     }
 }
@@ -177,7 +175,6 @@ mod tests {
             ExecutionPolicy {
                 max_iterations: 20,
                 max_web_searches: 3,
-                max_subagents: 3,
                 max_output_tokens: 8_192,
                 cli_agent_turns: 20,
                 is_task: false,
@@ -190,27 +187,23 @@ mod tests {
         let defaults = ExecutionPolicy::task(&ExecutionOverrides::default(), None, false);
         assert_eq!(defaults.max_iterations, 30);
         assert_eq!(defaults.max_web_searches, 10);
-        assert_eq!(defaults.max_subagents, 6);
         assert_eq!(defaults.max_output_tokens, 16_384);
         assert!(defaults.is_task);
 
         let global = ExecutionOverrides {
             max_iterations: Some(40),
             max_web_searches: Some(12),
-            max_subagents: Some(7),
             max_output_tokens: Some(20_000),
         };
         let local = ExecutionOverrides {
             max_iterations: Some(50),
             max_web_searches: None,
-            max_subagents: Some(8),
             max_output_tokens: None,
         };
         let resolved = ExecutionPolicy::task(&global, Some(&local), false);
         assert_eq!(resolved.max_iterations, 50);
         assert_eq!(resolved.cli_agent_turns, 50);
         assert_eq!(resolved.max_web_searches, 12);
-        assert_eq!(resolved.max_subagents, 8);
         assert_eq!(resolved.max_output_tokens, 20_000);
     }
 
@@ -219,13 +212,11 @@ mod tests {
         let extreme = ExecutionOverrides {
             max_iterations: Some(u32::MAX),
             max_web_searches: Some(0),
-            max_subagents: Some(u32::MAX),
             max_output_tokens: Some(u32::MAX),
         };
         let resolved = ExecutionPolicy::task(&extreme, None, false);
         assert_eq!(resolved.max_iterations, HARD_MAX_ITERATIONS);
         assert_eq!(resolved.max_web_searches, 1);
-        assert_eq!(resolved.max_subagents, HARD_MAX_SUBAGENTS);
         assert_eq!(resolved.max_output_tokens, HARD_MAX_OUTPUT_TOKENS);
     }
 

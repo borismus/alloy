@@ -396,7 +396,7 @@ async fn back_up_memory(registry: &ToolRegistry, current: &str) -> std::io::Resu
 /// proposal the user accepts or rejects in the conversation (see
 /// `routes::proposal`). The full proposed text travels in the persisted tool
 /// call, which is what the user is shown and what acceptance writes. A
-/// scheduled task or sub-agent has no one to ask, so it is refused outright.
+/// scheduled task has no one to ask, so it is refused outright.
 /// The destructive-rewrite review still applies, so a careless proposal is
 /// turned back to the model instead of reaching the user.
 async fn propose_memory(
@@ -404,10 +404,10 @@ async fn propose_memory(
     resolved: &std::path::Path,
     next: &str,
 ) -> Result<String, String> {
-    if ctx.execution_policy.is_task || ctx.inside_subagent {
+    if ctx.execution_policy.is_task {
         return Err(format!(
             "Refused: changes to {MEMORY_FILE} need the user's approval, which a scheduled \
-             task or sub-agent can't ask for. Leave {MEMORY_FILE} unchanged."
+             task can't ask for. Leave {MEMORY_FILE} unchanged."
         ));
     }
     let current = fs::read_to_string(resolved).await.ok();
@@ -441,10 +441,10 @@ async fn propose_skill(
     path: &str,
     next: &str,
 ) -> Result<String, String> {
-    if ctx.execution_policy.is_task || ctx.inside_subagent {
+    if ctx.execution_policy.is_task {
         return Err(format!(
-            "Refused: changes to {path} need the user's approval, which a scheduled task or \
-             sub-agent can't ask for. Leave it unchanged."
+            "Refused: changes to {path} need the user's approval, which a scheduled task \
+             can't ask for. Leave it unchanged."
         ));
     }
     if fs::read_to_string(resolved).await.ok().as_deref() == Some(next) {
@@ -1224,7 +1224,7 @@ mod tests {
         ToolContext {
             message_id: None,
             conversation_id: None,
-            inside_subagent: false,
+            thread: None,
             model_is_local,
             execution_policy: crate::execution_policy::ExecutionPolicy::interactive(),
             memory_read_this_turn: Default::default(),
@@ -1966,13 +1966,10 @@ mod tests {
         .unwrap_err();
         assert!(append.contains("write_file"), "{append}");
 
-        // Nobody can approve a task's or sub-agent's change, so they are refused.
+        // Nobody can approve a task's change, so it is refused.
         let mut task = ctx(true);
         task.execution_policy.is_task = true;
         assert!(execute_write(&reg, &task, &input).await.unwrap_err().contains("Refused"));
-        let mut sub = ctx(true);
-        sub.inside_subagent = true;
-        assert!(execute_write(&reg, &sub, &input).await.unwrap_err().contains("Refused"));
         assert_eq!(
             std::fs::read_to_string(vault.0.join("memory.md")).unwrap(),
             "# Memory\n- likes tea\n"

@@ -647,7 +647,7 @@ mod tests {
                 tool_ctx: ToolContext {
                     message_id: None,
                     conversation_id: None,
-                    inside_subagent: false,
+                    thread: None,
                     model_is_local: false,
                     execution_policy: self.execution_policy,
                     memory_read_this_turn: Default::default(),

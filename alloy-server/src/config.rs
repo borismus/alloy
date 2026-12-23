@@ -870,7 +870,8 @@ mod tests {
         let cfg = Config::from_raw(raw);
         assert_eq!(cfg.task_execution.max_iterations, Some(45));
         assert_eq!(cfg.task_execution.max_web_searches, Some(14));
-        assert_eq!(cfg.task_execution.max_subagents, Some(8));
+        // `maxSubagents` went with spawn_subagent; a config that still sets it
+        // must keep loading.
         assert_eq!(cfg.task_execution.max_output_tokens, Some(20_000));
     }
 }
