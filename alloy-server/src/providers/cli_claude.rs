@@ -215,7 +215,7 @@ impl CliClaudeProvider {
         })
         .await;
 
-        let _ = child.start_kill();
+        super::kill_tree(&mut child);
         let _ = child.wait().await;
         match response {
             Ok(Some(event)) => parse_model_control_response(&event),
@@ -226,6 +226,7 @@ impl CliClaudeProvider {
 
     fn command(&self) -> Command {
         let mut cmd = Command::new(&self.command);
+        super::own_process_group(&mut cmd);
         // Run from a neutral dir so the child can't pick up a project CLAUDE.md
         // / .claude (e.g. Alloy's own repo) as implicit context. Streaming
         // overrides this to the vault so read tools resolve there.
@@ -538,7 +539,7 @@ impl Provider for CliClaudeProvider {
 
         let mut cancel = req.cancel;
         if *cancel.borrow() {
-            let _ = child.start_kill();
+            super::kill_tree(&mut child);
         }
 
         loop {
@@ -597,7 +598,7 @@ impl Provider for CliClaudeProvider {
                 }
                 _ = cancel.changed() => {
                     if *cancel.borrow() {
-                        let _ = child.start_kill();
+                        super::kill_tree(&mut child);
                         break;
                     }
                 }
