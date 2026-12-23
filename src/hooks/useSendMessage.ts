@@ -20,8 +20,7 @@ interface UseSendMessageDeps {
   finishStreamingThinking: (convId: string, durationMs: number) => void;
   addToolUse: (convId: string, toolUse: ToolUse, toolCallId?: string) => void;
   // Sub-agent callbacks kept on the deps surface for backward compat with App.tsx;
-  // server-side spawn_subagent doesn't currently fan out per-agent updates,
-  // so these are no-ops at runtime.
+  // the server has no sub-agent tool, so these are no-ops at runtime.
   startSubagents: (convId: string, agents: { id: string; name: string; model: string; prompt: string }[]) => void;
   updateSubagentContent: (convId: string, agentId: string, chunk: string) => void;
   addSubagentToolUse: (convId: string, agentId: string, toolUse: ToolUse) => void;

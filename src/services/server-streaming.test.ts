@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Message } from '../types';
-import { executeViaServer, formatSentAt } from './server-streaming';
+import { executeViaServer, formatSentAt, reconnectToActiveSessions } from './server-streaming';
 
 describe('formatSentAt', () => {
   it('formats a timestamp with weekday, date, and time', () => {
@@ -68,5 +68,58 @@ describe('history sent with a turn', () => {
       'Plan a similar trip.',
     ]);
     expect(body).not.toContain(secret);
+  });
+});
+
+describe('attaching to a background thread', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('attaches only to the thread that appeared, and Stop stops its session', async () => {
+    const fetchMock = vi.fn(async (url: string) => ({
+      ok: true,
+      json: async () => url.endsWith('/api/stream/active')
+        ? [
+            { sessionId: 'chat-1', conversationId: 'chat', status: 'streaming' },
+            { sessionId: 'thread-t1', conversationId: 't1', status: 'streaming' },
+          ]
+        : {},
+    }));
+    const opened: string[] = [];
+    class FakeEventSource {
+      readyState = 1;
+      onerror: (() => void) | null = null;
+      constructor(url: string) { opened.push(url); }
+      addEventListener() {}
+      close() {}
+    }
+    vi.stubGlobal('fetch', fetchMock);
+    vi.stubGlobal('EventSource', FakeEventSource);
+    const controllers = new Map<string, AbortController>();
+    const noop = () => {};
+
+    await reconnectToActiveSessions({
+      startStreaming: (id: string) => {
+        const controller = new AbortController();
+        controllers.set(id, controller);
+        return controller;
+      },
+      updateStreamingContent: noop,
+      setStreamingThinkingState: noop,
+      updateStreamingThinking: noop,
+      finishStreamingThinking: noop,
+      completeStreaming: noop,
+      stopStreaming: noop,
+    }, 't1');
+
+    expect([...controllers.keys()]).toEqual(['t1']);
+    expect(opened).toHaveLength(1);
+    expect(opened[0]).toContain('/api/stream/events/thread-t1');
+
+    controllers.get('t1')!.abort();
+    expect(fetchMock.mock.calls.map(([url]) => url)).toContainEqual(
+      expect.stringContaining('/api/stream/stop/thread-t1'),
+    );
   });
 });

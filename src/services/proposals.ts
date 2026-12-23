@@ -19,7 +19,29 @@ export function proposedPath(tool: ToolUse): string | null {
   return tool.result?.startsWith(`Proposed a change to ${path}.`) ? path : null;
 }
 
-/** Accept (write it) or reject a proposal. */
+export interface ThreadProposal {
+  title: string;
+  brief: string;
+  model: string;
+}
+
+/**
+ * A thread a local conversation's model wants to start on a cloud model. The
+ * brief would leave the device, so the server starts nothing until the user
+ * approves it (see alloy-server/src/threads.rs). Mirrors proposal_kind in
+ * alloy-server/src/vault_writer.rs.
+ */
+export function proposedThread(tool: ToolUse): ThreadProposal | null {
+  const isThread = tool.type === 'spawn_thread' || tool.type.endsWith('__spawn_thread');
+  const { title, brief, model } = tool.input ?? {};
+  if (!isThread || tool.isError || typeof brief !== 'string' || !brief.trim() || typeof model !== 'string') {
+    return null;
+  }
+  if (!tool.result?.startsWith(`Proposed a thread on ${model}.`)) return null;
+  return { title: typeof title === 'string' ? title : '', brief, model };
+}
+
+/** Accept (write it, or start the thread) or reject a proposal. */
 export async function decideProposal(args: {
   conversationId: string;
   messageId: string;

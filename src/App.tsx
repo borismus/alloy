@@ -290,12 +290,32 @@ function AppContent() {
     startSubagents, updateSubagentContent, addSubagentToolUse, completeSubagent,
   } = useStreamingContext();
 
+  // A background thread runs on the server with no stream of this client's
+  // own. Attach to it, as on reload, so it shows as running and Stop works.
+  const attachToRunningThread = useCallback((conversation: Conversation) => {
+    if (conversation.threadStatus !== 'running') return;
+    if (getStreamingConversationIds().includes(conversation.id)) return;
+    reconnectToActiveSessions({
+      startStreaming,
+      updateStreamingContent,
+      setStreamingThinkingState,
+      updateStreamingThinking,
+      finishStreamingThinking,
+      completeStreaming,
+      stopStreaming,
+    }, conversation.id).catch(e => console.error('Failed to attach to a running thread:', e));
+  }, [
+    getStreamingConversationIds, startStreaming, updateStreamingContent, setStreamingThinkingState,
+    updateStreamingThinking, finishStreamingThinking, completeStreaming, stopStreaming,
+  ]);
+
   // Vault watcher callbacks
   const handleConversationAdded = useCallback(async (id: string) => {
     // Don't resurrect files left by the removed background-mode feature.
     if (id === '_background' || id.startsWith('_background-')) return;
     const newConv = await vaultService.loadConversation(id);
     if (newConv) {
+      attachToRunningThread(newConv);
       setConversations(prev => {
         // Avoid duplicates
         if (prev.some(c => c.id === id)) return prev;
@@ -304,7 +324,7 @@ function AppContent() {
         );
       });
     }
-  }, []);
+  }, [attachToRunningThread]);
 
   const handleConversationRemoved = useCallback(async (id: string) => {
     // A title-change rename arrives from the watcher as remove(old file) +
@@ -326,6 +346,8 @@ function AppContent() {
   const handleConversationModified = useCallback(async (id: string) => {
     const updated = await vaultService.loadConversation(id);
     if (!updated) return;
+    // A new file can surface as a modify (see below).
+    attachToRunningThread(updated);
 
     // A watcher reload can arrive mid-send (e.g. the backend just persisted the
     // previous turn's reply) while an optimistic user message — like a queued
@@ -346,7 +368,7 @@ function AppContent() {
     // currentConversation is derived from conversations, so no need to update separately
     // But if it's a draft conversation, update that too
     setDraftConversation(prev => prev?.id === id ? preserveOptimisticUserMessages(updated, prev) : prev);
-  }, []);
+  }, [attachToRunningThread]);
 
   // Lazy-load a conversation's full message bodies on open. The startup list
   // holds metadata-only summaries (messagesLoaded === false); the first time one
