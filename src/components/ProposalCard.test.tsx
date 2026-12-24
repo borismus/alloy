@@ -124,7 +124,7 @@ const threadTool = {
 
 it('recognizes a thread waiting for approval, but not one that started', () => {
   expect(proposedThread(threadTool)).toEqual({
-    title: 'Research', brief: 'Look into the private plan', model: 'openrouter/cloud',
+    kind: 'thread', title: 'Research', brief: 'Look into the private plan', model: 'openrouter/cloud',
   });
   expect(proposedThread({ ...threadTool, result: 'Started thread [[conversations/x]] on mlx/q.' })).toBeNull();
   expect(proposedThread({ ...threadTool, isError: true })).toBeNull();
@@ -162,4 +162,31 @@ it('keeps a thread proposal open when the server refuses to start it', async () 
   fireEvent.click(screen.getByRole('button', { name: 'Approve' }));
   await waitFor(() => expect(screen.getByText('3 threads are already running.')).toBeTruthy());
   expect(screen.getByRole('button', { name: 'Approve' })).toBeTruthy();
+});
+
+const workspaceTool = {
+  type: 'mcp__alloy__delegate_coding',
+  input: { title: 'Add a haiku', brief: 'Add haiku.md and open a draft PR', repo: ' someone/thing ' },
+  result: 'Proposed a coding task on claude/opus. It has NOT been started: the user will review it.',
+};
+
+it('recognizes every coding task as waiting for approval, with the model its result names', () => {
+  expect(proposedThread(workspaceTool)).toEqual({
+    kind: 'workspace', title: 'Add a haiku', brief: 'Add haiku.md and open a draft PR', model: 'claude/opus', repo: 'someone/thing',
+  });
+  expect(proposedThread({ ...workspaceTool, input: { title: 't', brief: 'b' } })?.repo).toBeUndefined();
+  expect(proposedThread({ ...workspaceTool, isError: true })).toBeNull();
+  expect(proposedThread({ ...workspaceTool, result: 'Workspaces aren\'t set up.' })).toBeNull();
+});
+
+it('says what a coding task may reach before it is approved', async () => {
+  fetchMock.mockResolvedValue({ ok: true, status: 200, json: async () => ({ decision: 'accepted' }) });
+  render(
+    <ThreadProposalCard conversationId="c1" messageId="m1" toolIndex={0} proposal={proposedThread(workspaceTool)!} />,
+  );
+  expect(screen.getByText('Add haiku.md and open a draft PR')).toBeTruthy();
+  expect(screen.getByText('someone/thing')).toBeTruthy();
+  expect(screen.getByRole('group', { name: 'Proposed coding task' })).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Approve' }));
+  await screen.findByText('Coding task started.');
 });
