@@ -4,6 +4,12 @@ All notable changes to Alloy are documented here. The release workflow
 publishes the section matching each version tag (e.g. `## 0.3.2`) as the body
 of the corresponding GitHub release, so add a section here before bumping.
 
+## 0.5.15
+
+- **Google AI Pro / Antigravity subscription provider.** Add an `agy` CLI adapter (`kind: cli`, `adapter: agy`) to use your Google AI Pro or Ultra subscription through the Antigravity CLI (`agy`). Models appear live in the picker under the `AGY` badge with streaming, thinking, image attachments, and Alloy's vault-scoped tools over MCP, while native filesystem, shell, and web tools stay disabled.
+- **Background threads replace sub-agents.** Models can hand off self-contained work with `spawn_thread`, which creates an ordinary conversation in your list, runs in the background (up to three at once), and posts a summary link back to the parent chat when done. Privacy boundaries follow the thread: a local chat asks before sending a brief to a cloud thread, and a thread that reads private material marks its parent private too.
+- **Stopping a CLI turn cleans up its child processes.** Subscription CLI turns (Claude, Codex, and Antigravity) now run in their own process group, so stopping a turn or hitting a thread timeout ends everything the CLI started.
+
 ## 0.5.14
 
 - **Attach any text file.** Conversations now take `.txt`, `.csv`, `.json`, `.yaml`, code and other text files, not just Markdown. Their contents go into the message, so every model can read them, and the saved copy keeps its own extension.
