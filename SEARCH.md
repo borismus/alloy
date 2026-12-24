@@ -20,6 +20,21 @@ serperApiKey: your-serper-key
 The key remains in the vault and is sent only to Serper when a model calls
 `web_search`.
 
+## Alternative: Keenable
+
+If you'd rather not use Serper, `web_search` can call
+[Keenable](https://docs.keenable.ai) instead. Add a Keenable key and leave
+`serperApiKey` unset:
+
+```yaml
+keenableApiKey: your-keenable-key
+```
+
+Serper is still used whenever `serperApiKey` is present. Results come back in
+the same shape, and `recency` is sent to Keenable as a `published_after` date.
+A Keenable key includes 100,000 free requests a month, with no card needed to
+start ([credits](https://docs.keenable.ai/credits)).
+
 ## Verify
 
 Ask a tool-capable model to search the web, or invoke a skill that calls
@@ -31,8 +46,8 @@ them as tool pills.
 
 ## Troubleshooting
 
-- **`SERPER_API_KEY not configured`** — add `serperApiKey` exactly as shown
-  above. It applies from the next turn.
+- **`SERPER_API_KEY not configured`** — add `serperApiKey` (or
+  `keenableApiKey`) exactly as shown above. It applies from the next turn.
 - **401/403 from Serper** — verify the key and account status.
 - **No search pill** — explicit `/skill-name` invocation is deterministic;
   autonomous tool selection remains model-dependent.
