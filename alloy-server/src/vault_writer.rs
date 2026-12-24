@@ -114,6 +114,7 @@ pub async fn append_assistant_message(vault: &Vault, w: AssistantWrite) -> anyho
     msg.insert(Value::String("role".into()), Value::String("assistant".into()));
     msg.insert(Value::String("timestamp".into()), Value::String(now.clone()));
     msg.insert(Value::String("content".into()), Value::String(w.content));
+    let msg_failed = w.error.is_some();
     if let Some(error) = w.error {
         msg.insert(Value::String("error".into()), Value::String(error));
     }
@@ -143,6 +144,12 @@ pub async fn append_assistant_message(vault: &Vault, w: AssistantWrite) -> anyho
     }
     conversation.messages.push(Value::Mapping(msg));
     conversation.updated = now;
+    // A thread's later turns, the replies in it, say how it stands now. Its
+    // first run is `running` until it ends, and `threads` records how.
+    if conversation.thread_status.as_deref().is_some_and(|status| status != "running") {
+        let status = if msg_failed { "failed" } else { "done" };
+        conversation.thread_status = Some(status.into());
+    }
     // Sticky: a conversation that has held private material keeps holding it,
     // so later ordinary turns must never clear the mark.
     if w.contains_private {
@@ -710,6 +717,52 @@ mod tests {
         append_assistant_message(&vault, write("later", false)).await.unwrap();
         let text = fs::read_to_string(&path).await.unwrap();
         assert!(text.contains("private: true"), "mark was cleared: {text}");
+    }
+
+    /// A thread's first run sets its status when it ends; a reply in it
+    /// afterwards says how it stands now, so a thread that failed once and
+    /// then answered isn't marked failed for good.
+    #[tokio::test]
+    async fn a_reply_in_a_thread_says_how_it_stands_now() {
+        let temp = tempfile::tempdir().unwrap();
+        let conversations = temp.path().join("conversations");
+        fs::create_dir_all(&conversations).await.unwrap();
+        let path = conversations.join("t.yaml");
+        let vault = Vault::new(temp.path().to_path_buf()).unwrap();
+        let status = |text: &str| serde_yaml::from_str::<serde_yaml::Value>(text).unwrap()["threadStatus"].as_str().map(str::to_string);
+        let write = |error: Option<&str>| AssistantWrite {
+            conversation_id: "t".into(),
+            assistant_message_id: "m".into(),
+            content: "c".into(),
+            error: error.map(str::to_string),
+            failure_kind: None,
+            partial_reasoning: None,
+            incomplete_reason: None,
+            usage: None,
+            compacted: None,
+            tool_use: Vec::new(),
+            contains_private: false,
+        };
+        let start = |thread_status: &str| {
+            let header = if thread_status.is_empty() { String::new() } else { format!("threadStatus: {thread_status}\n") };
+            format!("id: t\nmodel: m/x\ncreated: t\nupdated: t\n{header}messages: []\n")
+        };
+
+        fs::write(&path, start("failed")).await.unwrap();
+        append_assistant_message(&vault, write(None)).await.unwrap();
+        assert_eq!(status(&fs::read_to_string(&path).await.unwrap()).as_deref(), Some("done"));
+        append_assistant_message(&vault, write(Some("boom"))).await.unwrap();
+        assert_eq!(status(&fs::read_to_string(&path).await.unwrap()).as_deref(), Some("failed"));
+
+        // The first run's own outcome is the thread runner's to record.
+        fs::write(&path, start("running")).await.unwrap();
+        append_assistant_message(&vault, write(Some("boom"))).await.unwrap();
+        assert_eq!(status(&fs::read_to_string(&path).await.unwrap()).as_deref(), Some("running"));
+
+        // An ordinary conversation gets no status.
+        fs::write(&path, start("")).await.unwrap();
+        append_assistant_message(&vault, write(Some("boom"))).await.unwrap();
+        assert_eq!(status(&fs::read_to_string(&path).await.unwrap()), None);
     }
 
     #[tokio::test]

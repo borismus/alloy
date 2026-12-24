@@ -179,6 +179,7 @@ describe('startup in one request', () => {
     expect(conversations[0].private).toBe(true);
     expect(conversations[1].parentId).toBe('2026-10-01-1-a1b2');
     expect(conversations[1].workspace).toEqual({ agent: 'claude', repo: 'someone/site' });
+    expect(conversations[1].threadStatus).toBe('done');
     expect(tasks.map(t => t.id)).toEqual(['t2', 't1']);
     expect(notes.map(n => n.filename)).toEqual(['idea.md', 'older.md', 'memory.md']);
     expect(memory?.sizeBytes).toBe(new TextEncoder().encode(VAULT['memory.md'].content).length);

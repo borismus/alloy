@@ -618,6 +618,13 @@ export const Sidebar = forwardRef<SidebarHandle, SidebarProps>(function Sidebar(
                     >!</span>
                   ) : streamingConversationIds.includes(item.id) ? (
                     <span className="streaming-indicator" title="Streaming...">●</span>
+                  ) : isVmThread(item.conversation) && item.conversation?.threadStatus === 'failed' ? (
+                    <span
+                      className="task-error-indicator"
+                      role="img"
+                      aria-label="The VM thread's last turn failed"
+                      title="The VM thread's last turn failed"
+                    >!</span>
                   ) : unreadConversationIds.includes(item.id) || deliveredTaskIds.includes(item.id) ? (
                     <span className="unread-indicator" title={deliveredTaskIds.includes(item.id) ? "Task result delivered" : "New response"}>●</span>
                   ) : item.type === 'conversation' && draftIds.has(item.id) ? (

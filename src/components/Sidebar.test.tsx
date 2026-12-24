@@ -359,3 +359,17 @@ it('badges a VM thread, and only a VM thread, as VM', () => {
   expect(row('thread').textContent).not.toContain('VM');
   expect(row('conversation-1').textContent).not.toContain('VM');
 });
+
+it('marks a VM thread whose last turn failed, and only while it stands failed', () => {
+  const vmThread = (id: string, threadStatus: 'done' | 'failed'): TimelineItem => ({
+    ...ITEM,
+    id,
+    title: id,
+    conversation: { ...ITEM.conversation!, id, workspace: { agent: 'claude' }, threadStatus },
+  });
+  renderSidebar({ timelineItems: [vmThread('failed-thread', 'failed'), vmThread('fine-thread', 'done')] });
+
+  const failed = screen.getByRole('img', { name: "The VM thread's last turn failed" });
+  expect(failed.closest('[data-item-id]')?.getAttribute('data-item-id')).toBe('failed-thread');
+  expect(screen.getAllByRole('img', { name: "The VM thread's last turn failed" })).toHaveLength(1);
+});

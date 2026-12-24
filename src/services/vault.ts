@@ -366,8 +366,10 @@ export class VaultService {
         // the list holds, and a resync rebuilds open conversations from it.
         // Dropping it here silently disarms the model-switch warning.
         private: meta.private,
-        // What marks a thread in the list (the VM badge) and links it back.
+        // What marks a thread in the list (the VM badge, a failed run) and
+        // links it back.
         parentId: meta.parentId,
+        threadStatus: meta.threadStatus,
         workspace: meta.workspace,
         messages: [],
         messagesLoaded: false,
