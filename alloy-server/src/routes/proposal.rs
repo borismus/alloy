@@ -80,14 +80,14 @@ async fn decide(State(state): State<AppState>, Json(d): Json<Decision>) -> impl 
         let subject = match proposal.kind {
             ProposalKind::File { .. } => "change",
             ProposalKind::Thread { .. } => "thread",
-            ProposalKind::Workspace { .. } => "coding task",
+            ProposalKind::Workspace { .. } => "VM thread",
         };
         return error(StatusCode::CONFLICT, format!("This {subject} was already {decision}."));
     }
     let (decision, subject) = match (d.accept, proposal.kind) {
         (false, ProposalKind::File { path, .. }) => ("rejected", path),
         (false, ProposalKind::Thread { title, .. }) => ("rejected", format!("Thread \"{title}\"")),
-        (false, ProposalKind::Workspace { title, .. }) => ("rejected", format!("Coding task \"{title}\"")),
+        (false, ProposalKind::Workspace { title, .. }) => ("rejected", format!("VM thread \"{title}\"")),
         (true, ProposalKind::File { path, content }) => {
             let tools = state.live.snapshot().tools.clone();
             let applied = if path == "memory.md" {
@@ -136,7 +136,7 @@ async fn decide(State(state): State<AppState>, Json(d): Json<Decision>) -> impl 
             if let Err(e) = state.threads.spawn(spec).await {
                 return error(StatusCode::CONFLICT, e);
             }
-            ("accepted", format!("Coding task \"{title}\""))
+            ("accepted", format!("VM thread \"{title}\""))
         }
     };
     if let Err(e) = vault_writer::record_proposal_decision(

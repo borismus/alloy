@@ -841,6 +841,19 @@ async fn escape_a_workspace_vm_sees_only_its_own_folders_turn_after_turn() {
     .await;
     assert!(ok && shown.contains("BROWSER from the page"), "{shown}");
 
+    // The everyday tools are there, and what the agent installs without root
+    // lands in /work, so the next turn still has it.
+    let (ok, tools) = in_vm(
+        &sandbox,
+        &name,
+        &[],
+        "python3 --version && rg --version && jq --version && chromium --version && \
+         cd /tmp && cargo new --quiet hello && cd hello && cargo run --quiet && \
+         pip install --quiet six && npm install --global --silent semver && echo INSTALLED",
+    )
+    .await;
+    assert!(ok && tools.contains("Hello, world!") && tools.contains("INSTALLED"), "{tools}");
+
     // The next turn is a new VM from the image: the task's folders are
     // there, anything else the last one wrote is gone, and it's as sealed.
     sandbox.stop(&name).await;
@@ -850,6 +863,8 @@ async fn escape_a_workspace_vm_sees_only_its_own_folders_turn_after_turn() {
     let (_, kept) = in_vm(&sandbox, &name, &[], "cat /work/written.txt ~/.claude/kept.txt; test -e ~/scratch.txt && echo SCRATCH-KEPT").await;
     assert!(kept.contains("from-the-vm") && kept.contains("session"), "the task's folders survive: {kept}");
     assert!(!kept.contains("SCRATCH-KEPT"), "a new VM, not the old one restarted: {kept}");
+    let (ok, reused) = in_vm(&sandbox, &name, &[], "python3 -c 'import six; print(\"PIP-KEPT\")' && semver 1.2.3").await;
+    assert!(ok && reused.contains("PIP-KEPT") && reused.contains("1.2.3"), "installs survive the turn: {reused}");
     probe_isolation(&sandbox, &name, &vault, &sibling, "next turn").await;
 
     sandbox.stop(&name).await;

@@ -10,26 +10,45 @@ use std::sync::{Arc, LazyLock};
 use async_trait::async_trait;
 use tokio::process::Command;
 
-/// The image every workspace VM runs: the agent CLIs, git, gh and a headless
-/// Chromium with Playwright (so an agent can check a page it made without
-/// downloading a browser each turn), as a non-root user. Bump [`IMAGE`]'s tag whenever this changes, so existing
-/// installs build the new one.
+/// The image every workspace VM runs: the agent CLIs, git, gh, Python, Rust
+/// and a C compiler, the everyday command-line tools, and a headless Chromium with Playwright (so an
+/// agent can check a page it made without downloading a browser each turn), as
+/// a non-root user. Each VM starts from a copy of it, so what's in it takes
+/// disk once, not once a task. What the agent installs itself (pip, npm,
+/// cargo, go, uv) goes under /work, the one folder kept between turns, so
+/// it's installed once a task, not once a turn. Rust's toolchain is in the
+/// image, so it isn't one copy a task; one a repository pins is installed
+/// for the turn. Bump [`IMAGE`]'s
+/// tag whenever this changes, so existing installs build the new one.
 const BASE_IMAGE: &str = "node:24-slim";
 const DOCKERFILE: &str = r#"FROM node:24-slim
 RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates curl \
+    python3 python3-pip python3-venv ripgrep jq unzip procps less file \
+    build-essential pkg-config libssl-dev \
  && curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg -o /usr/share/keyrings/githubcli-archive-keyring.gpg \
  && echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" > /etc/apt/sources.list.d/github-cli.list \
  && apt-get update && apt-get install -y --no-install-recommends gh \
  && rm -rf /var/lib/apt/lists/*
 RUN npm install -g @anthropic-ai/claude-code playwright --no-audit --no-fund --loglevel=error
 ENV PLAYWRIGHT_BROWSERS_PATH=/opt/playwright NODE_PATH=/usr/local/lib/node_modules
-RUN playwright install --with-deps --only-shell chromium && rm -rf /var/lib/apt/lists/*
+RUN playwright install --with-deps --only-shell chromium && rm -rf /var/lib/apt/lists/* \
+ && ln -s /opt/playwright/chromium_headless_shell-*/chrome-*/chrome-headless-shell /usr/local/bin/chromium \
+ && chromium --version
 RUN useradd -m -u 1001 agent && mkdir /work && chown agent /work
+ENV RUSTUP_HOME=/usr/local/rustup
+RUN curl -fsSL https://sh.rustup.rs | CARGO_HOME=/usr/local/cargo sh -s -- -y --profile minimal \
+    --component clippy,rustfmt --no-modify-path \
+ && chown -R agent /usr/local/rustup /usr/local/cargo && /usr/local/cargo/bin/rustc --version
+ENV XDG_CACHE_HOME=/work/.cache XDG_DATA_HOME=/work/.local/share XDG_BIN_HOME=/work/.local/bin npm_config_cache=/work/.cache/npm NPM_CONFIG_PREFIX=/work/.local \
+    PYTHONUSERBASE=/work/.local PIP_BREAK_SYSTEM_PACKAGES=1 \
+    CARGO_HOME=/work/.cargo GOPATH=/work/.go \
+    NODE_PATH=/work/.local/lib/node_modules:/usr/local/lib/node_modules \
+    PATH=/work/.local/bin:/work/.cargo/bin:/work/.go/bin:/usr/local/cargo/bin:$PATH
 USER agent
 WORKDIR /work
 "#;
 const IMAGE_NAME: &str = "alloy-workspace";
-const IMAGE: &str = "alloy-workspace:4";
+const IMAGE: &str = "alloy-workspace:6";
 /// Memory for one VM: enough for a dependency install and a build.
 const MEMORY: &str = "4g";
 
@@ -144,9 +163,9 @@ impl AppleContainer {
     async fn check(&self) -> Result<(), String> {
         match self.run(&["system", "status"]).await {
             Ok(status) if status.contains("running") => Ok(()),
-            _ => Err("Coding tasks run in a VM using Apple's `container` tool, and it isn't \
-                      available here. Install it from https://github.com/apple/container and run \
-                      `container system start`. Alloy never runs a coding task without a VM."
+            _ => Err("VM threads run on Apple's `container` tool, and it isn't available here. \
+                      Install it from https://github.com/apple/container and run \
+                      `container system start`. Alloy never runs a VM thread without a VM."
                 .into()),
         }
     }
@@ -248,8 +267,8 @@ mod tests {
     #[test]
     fn only_replaced_workspace_images_are_deleted() {
         let list = "NAME             TAG      DIGEST\nalloy-workspace  1        2b50ea519289\n\
-                    alloy-workspace  4        aaaaaaaaaaaa\nnode             24-slim  57701ab7c5e9\n";
-        assert_eq!(super::IMAGE, "alloy-workspace:4");
+                    alloy-workspace  6        aaaaaaaaaaaa\nnode             24-slim  57701ab7c5e9\n";
+        assert_eq!(super::IMAGE, "alloy-workspace:6");
         assert_eq!(super::older_images(list), vec!["alloy-workspace:1".to_string()]);
     }
 }

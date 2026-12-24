@@ -162,7 +162,7 @@ fn claude_token(config: &Config) -> Result<String, String> {
         .filter(|p| p.adapter == Some(CliAdapter::Claude))
         .find_map(|p| p.oauth_token.clone().filter(|t| !t.is_empty()))
         .ok_or_else(|| {
-            "A coding task needs a Claude token: run `claude setup-token` and set `oauthToken` on \
+            "A VM thread needs a Claude token: run `claude setup-token` and set `oauthToken` on \
              the Claude provider in config.yaml."
                 .into()
         })
@@ -267,10 +267,10 @@ pub async fn provider_for(
 ) -> Result<Option<ProviderArc>, String> {
     let Some(header) = header(vault, conversation_id).await else { return Ok(None) };
     if header.agent != "claude" {
-        return Err(format!("This coding task's agent, {}, isn't supported.", header.agent));
+        return Err(format!("This VM thread's agent, {}, isn't supported.", header.agent));
     }
     if !is_claude(&tools.config, model) {
-        return Err("This conversation is a coding task, which runs Claude Code: choose a Claude model to continue it.".into());
+        return Err("This conversation is a VM thread, which runs Claude Code: choose a Claude model to continue it.".into());
     }
     Ok(Some(Arc::new(WorkspaceProvider {
         vault: vault.clone(),
@@ -421,7 +421,7 @@ impl Provider for WorkspaceProvider {
         match result {
             Ok(result) => result,
             Err(_) => anyhow::bail!(
-                "This coding task's turn reached its {}-minute limit and was stopped. Reply to continue where it left off.",
+                "This VM thread's turn reached its {}-minute limit and was stopped. Reply to continue where it left off.",
                 self.turn_limit.as_secs() / 60
             ),
         }
@@ -493,10 +493,15 @@ fn system_prompt(repo: Option<&str>, memory: Option<&str>) -> String {
          opens it in Alloy, on any of their devices. Web pages there run in a locked-down \
          frame: make each page self-contained, or load its own files with relative <script>, \
          <link> and <img> tags (classic scripts, not type=module), since fetch() of other files \
-         won't work; a page may keep data in localStorage, and Alloy saves it. A headless \
-         Chromium is installed for checking pages: Playwright's `require('playwright').chromium` \
-         can open and screenshot them. Don't download other browsers or large tools only to \
-         double-check your work. Links (symlinks) are deleted from /out. Nobody \
+         won't work; a page may keep data in localStorage, and Alloy saves it. Installed: git, \
+         gh, Node, Python 3 with pip and venv, Rust (stable, with clippy and rustfmt), a C \
+         compiler and make, ripgrep, jq, and a headless Chromium for checking pages \
+         (`chromium`, or Playwright's `require('playwright').chromium` to open and screenshot \
+         them). You aren't root and can't use apt: for a tool usually installed that way, use \
+         a pip or npm package that ships it (such as ffmpeg-static) or a static binary in \
+         /work/.local/bin. What you install with pip, npm (including -g), cargo, go or uv goes \
+         under /work and is still there next turn; anything else is gone when the turn ends. Don't download other browsers or large tools \
+         only to double-check your work. Links (symlinks) are deleted from /out. Nobody \
          is watching while you work, so don't stop to ask questions: make reasonable \
          assumptions, say what they were, and finish the task. The user may reply later; you \
          will resume this session then.\n\n",
@@ -572,7 +577,7 @@ pub async fn execute_tool(registry: &Arc<ToolRegistry>, ctx: &ToolContext, input
             return Err(format!("{repo} isn't a GitHub repository name: use owner/name."));
         }
         if registry.config.workspaces.as_ref().and_then(|w| w.github_app.as_ref()).is_none() {
-            return Err("A coding task can't be given a repository until a GitHub App is set up (workspaces.githubApp in config.yaml).".into());
+            return Err("A VM thread can't be given a repository until a GitHub App is set up (workspaces.githubApp in config.yaml).".into());
         }
     }
     let models = claude_models(registry, &caller.parent_model).await;
@@ -580,7 +585,7 @@ pub async fn execute_tool(registry: &Arc<ToolRegistry>, ctx: &ToolContext, input
         Some(m) if models.iter().any(|allowed| allowed == m) => m.to_string(),
         Some(m) => return Err(format!("{m} can't run a workspace. Use one of: {}.", models.join(", "))),
         None => models.first().cloned().ok_or(
-            "A coding task runs Claude Code, and no Claude model is available: make one the default or a favorite.",
+            "A VM thread runs Claude Code, and no Claude model is available: make one the default or a favorite.",
         )?,
     };
     if ctx.model_is_local {
