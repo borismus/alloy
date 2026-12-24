@@ -483,7 +483,7 @@ fn completed(session: &Session, content: String) -> Outcome {
 fn notice(path: &str, outcome: &Outcome) -> String {
     match outcome {
         Outcome::Done(content) => {
-            // A coding task's files line goes along whole, after the summary.
+            // A VM thread's files line goes along whole, after the summary.
             let separator = format!("\n\n{}", crate::workspace::FILES_PREFIX);
             let (content, files) = match content.trim().rsplit_once(&separator) {
                 Some((body, files)) => (body.trim(), format!("{separator}{files}")),
@@ -621,8 +621,8 @@ pub async fn chat_tools(registry: &ToolRegistry, parent_model: &str) -> Vec<crat
         }
     }
     if crate::workspace::can_run(registry).await.is_err() {
-        tools.retain(|t| t.name != "delegate_coding");
-    } else if let Some(spawn) = tools.iter_mut().find(|t| t.name == "delegate_coding") {
+        tools.retain(|t| t.name != crate::workspace::TOOL);
+    } else if let Some(spawn) = tools.iter_mut().find(|t| t.name == crate::workspace::TOOL) {
         if let Some(model) = spawn.input_schema.properties.get_mut("model") {
             model.description = crate::workspace::model_choices(registry, parent_model).await;
         }
@@ -1153,10 +1153,10 @@ mod tests {
         assert!(choices.contains("`cloud/favorite` (cloud)"), "{choices}");
         assert_eq!(choices.matches("`mlx/q`").count(), 2, "once in the list, once as the default to omit: {choices}");
         assert!(!choices.contains("expensive"), "{choices}");
-        // Everything else is the ordinary catalog, but delegate_coding, which
+        // Everything else is the ordinary catalog, but spawn_vm_thread, which
         // this vault hasn't set up.
         assert_eq!(tools.len(), crate::types::builtin_tools().len() - 1);
-        assert!(!tools.iter().any(|t| t.name == "delegate_coding"));
+        assert!(!tools.iter().any(|t| t.name == crate::workspace::TOOL));
     }
 
     /// The cloud model was approved to see the brief, not the title of the

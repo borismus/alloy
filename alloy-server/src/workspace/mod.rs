@@ -57,14 +57,26 @@ pub struct WorkspaceHeader {
     pub repo: Option<String>,
 }
 
-/// What a tool result says when a workspace waits for the user's approval.
-pub fn proposal_result(model: &str) -> String {
-    format!("Proposed a coding task on {model}.")
+/// The tool that starts a VM thread.
+pub const TOOL: &str = "spawn_vm_thread";
+
+/// Whether a recorded tool call started a VM thread: under its name, through
+/// MCP (`mcp__alloy__spawn_vm_thread`), or as `delegate_coding`, its name in
+/// conversations from before 0.6.
+pub fn is_tool(name: &str) -> bool {
+    [TOOL, "delegate_coding"].iter().any(|t| name == *t || name.ends_with(&format!("__{t}")))
 }
 
-/// The model a workspace proposal's result names.
+/// What a tool result says when a workspace waits for the user's approval.
+pub fn proposal_result(model: &str) -> String {
+    format!("Proposed a VM thread on {model}.")
+}
+
+/// The model a workspace proposal's result names, as worded now or before 0.6.
 pub fn proposed_model(result: &str) -> Option<String> {
-    let rest = result.strip_prefix("Proposed a coding task on ")?;
+    let rest = result
+        .strip_prefix("Proposed a VM thread on ")
+        .or_else(|| result.strip_prefix("Proposed a coding task on "))?;
     let model = rest.split_once(". ").map_or(rest.trim_end_matches('.'), |(m, _)| m);
     (!model.is_empty()).then(|| model.to_string())
 }
@@ -484,7 +496,7 @@ fn user_content(messages: &[ChatMessage], resuming: bool) -> Value {
 /// note. Nothing else of the vault goes into the VM.
 fn system_prompt(repo: Option<&str>, memory: Option<&str>) -> String {
     let mut prompt = String::from(
-        "You are working in a sandboxed Linux VM, started from Alloy as a background coding task. \
+        "You are working in a sandboxed Linux VM, started from Alloy as a background VM thread. \
          Nothing of the user's own computer is reachable from here, and only two folders are \
          kept between turns. /work is your workbench, for checkouts, dependencies and builds. \
          /out is a folder in the user's notes vault: put there what the user should see, and \
@@ -526,7 +538,7 @@ fn system_prompt(repo: Option<&str>, memory: Option<&str>) -> String {
     prompt
 }
 
-/// Whether coding tasks can run here: a Claude token is set and this machine
+/// Whether VM threads can run here: a Claude token is set and this machine
 /// can run VMs. The tool is offered only then.
 pub async fn can_run(registry: &ToolRegistry) -> Result<(), String> {
     claude_token(&registry.config)?;
@@ -542,7 +554,7 @@ async fn claude_models(registry: &ToolRegistry, parent_model: &str) -> Vec<Strin
         .collect()
 }
 
-/// `delegate_coding`'s `model` description for one turn.
+/// `spawn_vm_thread`'s `model` description for one turn.
 pub async fn model_choices(registry: &ToolRegistry, parent_model: &str) -> String {
     let models = claude_models(registry, parent_model).await;
     format!(
@@ -552,14 +564,14 @@ pub async fn model_choices(registry: &ToolRegistry, parent_model: &str) -> Strin
     )
 }
 
-/// The `delegate_coding` tool. From a cloud model's chat it starts the task at
+/// The `spawn_vm_thread` tool. From a cloud model's chat it starts the thread at
 /// once: the agent is a cloud model too, so the brief takes nothing anywhere
 /// the chat's own model hasn't already seen. From a local model's chat, whose
 /// material may be private, the user approves exactly this brief first
 /// (`routes::proposal`), as for `spawn_thread`.
 pub async fn execute_tool(registry: &Arc<ToolRegistry>, ctx: &ToolContext, input: &Value) -> Result<String, String> {
     let Some(caller) = ctx.thread.as_ref() else {
-        return Err("delegate_coding is only available in an ordinary chat.".into());
+        return Err("spawn_vm_thread is only available in an ordinary chat.".into());
     };
     can_run(registry).await?;
     let required = |key: &str| {
@@ -600,7 +612,7 @@ pub async fn execute_tool(registry: &Arc<ToolRegistry>, ctx: &ToolContext, input
         .conversation_id
         .as_deref()
         .and_then(|c| c.strip_prefix("conversations/"))
-        .ok_or("delegate_coding needs a conversation to report back to.")?;
+        .ok_or("spawn_vm_thread needs a conversation to report back to.")?;
     let started = caller
         .runtime
         .spawn(crate::threads::ThreadSpec {
@@ -614,7 +626,7 @@ pub async fn execute_tool(registry: &Arc<ToolRegistry>, ctx: &ToolContext, input
         })
         .await?;
     Ok(format!(
-        "Started coding task [[{}]] on {model}. It runs in the background; when it ends, a \
+        "Started VM thread [[{}]] on {model}. It runs in the background; when it ends, a \
          summary and links to its files will be posted in this conversation. Give the user the \
          link.",
         started.path

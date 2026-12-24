@@ -61,7 +61,7 @@ pub struct RawConfig {
     #[serde(default)]
     pub task_execution: Option<crate::execution_policy::ExecutionOverrides>,
 
-    /// Settings for coding tasks (`delegate_coding`, `crate::workspace`). The
+    /// Settings for VM threads (`spawn_vm_thread`, `crate::workspace`). The
     /// tool is offered wherever a VM can run and a Claude token is set; this
     /// block is only needed to give tasks a GitHub repository.
     #[serde(default)]

@@ -883,7 +883,7 @@
   line-height: 1;
 }
 
-/* A vault file a coding task made, linked under its reply: opens in Files. */
+/* A vault file a VM thread made, linked under its reply: opens in Files. */
 .markdown-content a.file-chip {
   color: var(--color-text);
   text-decoration: none;

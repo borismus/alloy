@@ -165,12 +165,22 @@ it('keeps a thread proposal open when the server refuses to start it', async () 
 });
 
 const workspaceTool = {
-  type: 'mcp__alloy__delegate_coding',
+  type: 'mcp__alloy__spawn_vm_thread',
   input: { title: 'Add a haiku', brief: 'Add haiku.md and open a draft PR', repo: ' someone/thing ' },
-  result: 'Proposed a coding task on claude/opus. It has NOT been started: the user will review it.',
+  result: 'Proposed a VM thread on claude/opus. It has NOT been started: the user will review it.',
 };
 
-it('recognizes every coding task as waiting for approval, with the model its result names', () => {
+it('still recognizes a proposal recorded before 0.6, under the old tool name and wording', () => {
+  const old = {
+    ...workspaceTool,
+    type: 'mcp__alloy__delegate_coding',
+    result: 'Proposed a coding task on claude/opus. It has NOT been started: the user will review it.',
+  };
+  expect(proposedThread(old)).toEqual(proposedThread(workspaceTool));
+  expect(proposedThread({ ...old, type: 'delegate_coding' })?.model).toBe('claude/opus');
+});
+
+it('recognizes every VM thread as waiting for approval, with the model its result names', () => {
   expect(proposedThread(workspaceTool)).toEqual({
     kind: 'workspace', title: 'Add a haiku', brief: 'Add haiku.md and open a draft PR', model: 'claude/opus', repo: 'someone/thing',
   });
@@ -179,7 +189,7 @@ it('recognizes every coding task as waiting for approval, with the model its res
   expect(proposedThread({ ...workspaceTool, result: 'Workspaces aren\'t set up.' })).toBeNull();
 });
 
-it('says what a coding task may reach before it is approved', async () => {
+it('says what a VM thread may reach before it is approved', async () => {
   fetchMock.mockResolvedValue({ ok: true, status: 200, json: async () => ({ decision: 'accepted' }) });
   render(
     <ThreadProposalCard conversationId="c1" messageId="m1" toolIndex={0} proposal={proposedThread(workspaceTool)!} />,

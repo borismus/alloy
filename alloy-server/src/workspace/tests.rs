@@ -220,7 +220,7 @@ impl Harness {
     }
 
     async fn call_on(&self, local: bool, input: Value) -> crate::types::ToolResult {
-        let call = ToolCall { id: "t1".into(), name: "delegate_coding".into(), input };
+        let call = ToolCall { id: "t1".into(), name: "spawn_vm_thread".into(), input };
         self.tools.execute(&call, &self.ctx_on(local)).await
     }
 
@@ -332,7 +332,7 @@ async fn from_a_cloud_chat_a_task_starts_at_once() {
     let h = harness(true, Agent::Answers, true);
     let result = h.call(json!({ "title": "Add a haiku", "brief": "Add haiku.md" })).await;
     assert_ne!(result.is_error, Some(true), "{}", result.content);
-    assert!(result.content.starts_with("Started coding task [[conversations/"), "{}", result.content);
+    assert!(result.content.starts_with("Started VM thread [[conversations/"), "{}", result.content);
     // Not a proposal: no approval card.
     assert_eq!(proposed_model(&result.content), None);
     let id = result.content.split("[[conversations/").nth(1).unwrap().split('-').take(5).collect::<Vec<_>>().join("-");
@@ -353,6 +353,19 @@ async fn from_a_local_chat_a_task_waits_for_the_users_approval() {
     let conversations = std::fs::read_dir(h.dir.path().join("vault/conversations")).unwrap().count();
     assert_eq!(conversations, 1);
     assert!(h.sandbox.log.lock().unwrap().starts.is_empty());
+}
+
+/// Conversations from before 0.6 recorded the tool as `delegate_coding`, and
+/// its proposals in other words: they still read as VM thread proposals.
+#[test]
+fn a_proposal_recorded_under_the_old_name_still_reads_as_one() {
+    for name in ["spawn_vm_thread", "mcp__alloy__spawn_vm_thread", "delegate_coding", "mcp__alloy__delegate_coding"] {
+        assert!(is_tool(name), "{name}");
+    }
+    assert!(!is_tool("spawn_thread"));
+    assert!(!is_tool("mcp__alloy__spawn_thread"));
+    let old = "Proposed a coding task on claude/opus. It has NOT been started: the user will review it.";
+    assert_eq!(proposed_model(old).as_deref(), Some("claude/opus"));
 }
 
 #[tokio::test]
@@ -379,14 +392,14 @@ async fn the_tool_is_offered_in_a_chat_wherever_a_vm_and_a_claude_token_are() {
     let names = |tools: Vec<crate::types::ToolDefinition>| tools.into_iter().map(|t| t.name).collect::<Vec<_>>();
     let on = harness(true, Agent::Answers, true);
     let chat = names(crate::threads::chat_tools(&on.tools, "claude/opus").await);
-    assert!(chat.contains(&"delegate_coding".to_string()), "no config block needed");
+    assert!(chat.contains(&"spawn_vm_thread".to_string()), "no config block needed");
     let in_thread = names(crate::streaming::tools_for_stream(true, &on.tools, None).await);
-    assert!(!in_thread.contains(&"delegate_coding".to_string()), "a thread can't start one");
+    assert!(!in_thread.contains(&"spawn_vm_thread".to_string()), "a thread can't start one");
     // A machine without a VM (another Mac syncing the vault, a Linux server),
     // or without a Claude token for the VM, doesn't offer it.
     for h in [harness(false, Agent::Answers, true), harness(true, Agent::Answers, false)] {
         let chat = names(crate::threads::chat_tools(&h.tools, "claude/opus").await);
-        assert!(!chat.contains(&"delegate_coding".to_string()));
+        assert!(!chat.contains(&"spawn_vm_thread".to_string()));
         let refused = h.call(json!({ "title": "t", "brief": "b" })).await;
         assert_eq!(refused.is_error, Some(true), "{}", refused.content);
     }

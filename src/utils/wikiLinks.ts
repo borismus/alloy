@@ -108,7 +108,7 @@ export function createMarkdownComponents(callbacks: WikiLinkCallbacks): Componen
 
   return {
     a: ({ href, children }: { href?: string; children?: React.ReactNode }) => {
-      // A vault file a coding task made (`vault:outputs/...`): a chip that
+      // A vault file a VM thread made (`vault:outputs/...`): a chip that
       // opens it in the Files view.
       if (href?.startsWith('vault:')) {
         // The markdown parser percent-encodes the link (spaces and all).

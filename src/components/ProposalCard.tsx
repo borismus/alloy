@@ -113,8 +113,8 @@ interface ThreadProposalCardProps {
 
 /**
  * A thread a local conversation's model wants to start on a cloud model, or a
- * coding task any conversation wants to start. The user sees exactly the brief
- * (and a coding task's repository), and nothing starts until they approve it.
+ * VM thread any conversation wants to start. The user sees exactly the brief
+ * (and a VM thread's repository), and nothing starts until they approve it.
  */
 export function ThreadProposalCard({
   conversationId,

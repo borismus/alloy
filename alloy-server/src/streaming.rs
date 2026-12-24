@@ -157,7 +157,7 @@ pub(crate) async fn tools_for_stream(
         Some(caller) => crate::threads::chat_tools(registry, &caller.parent_model).await,
         None => {
             let mut tools = crate::types::builtin_tools();
-            tools.retain(|tool| tool.name != "spawn_thread" && tool.name != "delegate_coding");
+            tools.retain(|tool| tool.name != "spawn_thread" && tool.name != crate::workspace::TOOL);
             tools
         }
     }

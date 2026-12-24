@@ -63,7 +63,7 @@ describe('vault file helpers', () => {
 });
 
 describe('file chips', () => {
-  it('open the file a coding task linked under its reply', () => {
+  it('open the file a VM thread linked under its reply', () => {
     const open = vi.fn();
     render(
       <FileOpenerContext.Provider value={open}>
@@ -101,7 +101,7 @@ describe('FilesView', () => {
     expect(onOpen).toHaveBeenCalledWith('outputs');
   });
 
-  it('lists coding tasks newest first, by their words, with each file\'s details', async () => {
+  it('lists VM threads\' folders newest first, by their words, with each file\'s details', async () => {
     vi.mocked(readDir).mockResolvedValue([
       entry('demo-task', true),
       entry('2026-12-20-1012-77aa-grocery-price-tracker', true),

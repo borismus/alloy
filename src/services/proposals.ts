@@ -20,12 +20,12 @@ export function proposedPath(tool: ToolUse): string | null {
 }
 
 export interface ThreadProposal {
-  /** A thread on a cloud model, or a coding task (a coding agent in a VM). */
+  /** A thread on a cloud model, or a VM thread (an agent in a VM). */
   kind: 'thread' | 'workspace';
   title: string;
   brief: string;
   model: string;
-  /** A coding task's GitHub repository (owner/name), if it has one. */
+  /** A VM thread's GitHub repository (owner/name), if it has one. */
   repo?: string;
 }
 
@@ -36,13 +36,14 @@ export interface ThreadProposal {
  * alloy-server/src/vault_writer.rs.
  */
 export function proposedThread(tool: ToolUse): ThreadProposal | null {
-  const isWorkspace = tool.type === 'delegate_coding' || tool.type.endsWith('__delegate_coding');
+  // `delegate_coding` is its name in conversations from before 0.6.
+  const isWorkspace = ['spawn_vm_thread', 'delegate_coding'].some(name => tool.type === name || tool.type.endsWith(`__${name}`));
   if (isWorkspace) {
     // Every workspace waits for approval. Its model may be left to the
     // default, so the result names it. Mirrors proposed_model in
     // alloy-server/src/workspace/mod.rs.
     const { title, brief, repo } = tool.input ?? {};
-    const model = tool.result?.match(/^Proposed a coding task on (\S+?)\.(?: |$)/)?.[1];
+    const model = tool.result?.match(/^Proposed a (?:VM thread|coding task) on (\S+?)\.(?: |$)/)?.[1];
     if (tool.isError || !model || typeof brief !== 'string' || !brief.trim()) return null;
     const trimmedRepo = typeof repo === 'string' ? repo.trim() : '';
     return {

@@ -289,7 +289,7 @@ fn proposal_kind(tool: &Value) -> Option<ProposalKind> {
         let title = field("title").unwrap_or_default().trim().to_string();
         return Some(ProposalKind::Thread { title, brief, model });
     }
-    if name == "delegate_coding" || name.ends_with("__delegate_coding") {
+    if crate::workspace::is_tool(name) {
         // The model may be left to its default; the result names it.
         let model = crate::workspace::proposed_model(result)?;
         let brief = field("brief").filter(|b| !b.trim().is_empty())?;

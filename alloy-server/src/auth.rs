@@ -30,7 +30,7 @@ pub async fn ip_allowlist(
 }
 
 /// Turn away requests from a page with no origin of its own (`Origin: null`):
-/// a sandboxed page, such as a coding task's page in the Files view
+/// a sandboxed page, such as a VM thread's page in the Files view
 /// (`routes::vault_files`). The CORS layer would otherwise echo `null` back
 /// and let it read and write the vault through the API, or open the watch
 /// socket. Alloy's own app always has a real origin.

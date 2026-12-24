@@ -294,7 +294,7 @@ mod tests {
         // but cannot start threads or workspaces of its own. (A chat's list,
         // with them, is covered in `crate::threads` and `crate::workspace`.)
         assert_eq!(tools.len(), crate::types::builtin_tools().len() - 2);
-        assert!(!tools.iter().any(|t| t["name"] == "spawn_thread" || t["name"] == "delegate_coding"));
+        assert!(!tools.iter().any(|t| t["name"] == "spawn_thread" || t["name"] == "spawn_vm_thread"));
         // Every entry has the MCP shape: name, description, camelCase inputSchema.
         for t in &tools {
             assert!(t.get("name").and_then(Value::as_str).is_some());

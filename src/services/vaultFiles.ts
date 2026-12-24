@@ -42,7 +42,7 @@ export function isListed(dir: string, name: string): boolean {
   return !name.startsWith('.') && !(dir === '' && name === 'config.yaml');
 }
 
-/** `2026-12-23-2151-901e-seattle-date-night-map`: a conversation's file stem, as a coding task's folder is named. */
+/** `2026-12-23-2151-901e-seattle-date-night-map`: a conversation's file stem, as a VM thread's folder is named. */
 const STEM = /^(\d{4})-(\d{2})-(\d{2})-(\d{2})(\d{2})-[0-9a-f]{4}(?:-(.+))?$/;
 
 /** How a vault entry is shown: a conversation's stem as its words and its date, anything else as is. */

@@ -104,7 +104,7 @@ impl ToolRegistry {
             "search_directory" => search::execute(self, ctx, &call.input).await,
             "use_skill" => skills::execute(&self.skills, &call.input).await,
             "spawn_thread" => crate::threads::execute_tool(self, ctx, &call.input).await,
-            "delegate_coding" => crate::workspace::execute_tool(self, ctx, &call.input).await,
+            "spawn_vm_thread" => crate::workspace::execute_tool(self, ctx, &call.input).await,
             "create_scheduled_task" => tasks::execute(self, &call.input).await,
             "update_scheduled_task" => tasks::execute_update(self, &call.input).await,
             other => Err(format!("Tool not implemented: {}", other)),

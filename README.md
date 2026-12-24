@@ -94,7 +94,7 @@ best-effort.
 | `web_search` | Search the web through Serper |
 | `use_skill` | Load another skill on-demand |
 | `spawn_thread` | Start a background thread: a new conversation that works on a task and reports back |
-| `delegate_coding` | Hand a coding task to Claude Code in a VM of its own, which can open a draft pull request |
+| `spawn_vm_thread` | Start a VM thread: Claude Code with a Linux VM of its own, for work that needs a computer, such as code, a draft pull request, a small web page or a data job |
 
 ### Threads
 
@@ -108,10 +108,11 @@ doesn't start a reply. Up to three threads run at once, each for at most 30
 minutes. Stop in the thread ends it, along with anything its CLI started. A
 thread still running when Alloy quits is marked failed at the next start.
 
-### Coding tasks
+### VM threads
 
-With `delegate_coding`, a model can hand a coding task to Claude Code, which
-works in the background in a Linux VM of its own. It starts at once from a
+With `spawn_vm_thread`, a model can start a **VM thread**: Claude Code
+working in the background in a Linux VM of its own, for work that needs a
+computer rather than an answer. It starts at once from a
 chat on a cloud model; from a local model, whose chat may hold private
 material, you approve the brief first. The VM sees only the task's own folders: its workbench and
 session, kept outside your vault, and `outputs/<task>/` in your vault, where it
