@@ -29,21 +29,51 @@ pub async fn ip_allowlist(
     }
 }
 
-/// Turn away requests from a page with no origin of its own (`Origin: null`):
-/// a sandboxed page, such as a VM thread's page in the Files view
-/// (`routes::vault_files`). The CORS layer would otherwise echo `null` back
-/// and let it read and write the vault through the API, or open the watch
-/// socket. Alloy's own app always has a real origin.
-pub async fn refuse_opaque_origin(request: Request<axum::body::Body>, next: Next) -> Result<Response, StatusCode> {
-    let opaque = request
-        .headers()
-        .get(axum::http::header::ORIGIN)
-        .is_some_and(|origin| origin.as_bytes().eq_ignore_ascii_case(b"null"));
-    if opaque {
-        tracing::warn!("Rejected a request from a page without an origin: {}", request.uri().path());
-        return Err(StatusCode::FORBIDDEN);
+/// Turn away requests from web pages that aren't Alloy's own. Alloy has no
+/// login: it trusts this machine and Tailscale addresses (`ip_allowlist`), so
+/// any site open in a browser on one of them could otherwise call the API
+/// (the CORS layer mirrors its origin) or open the watch socket, which CORS
+/// doesn't cover at all.
+///
+/// Let through: requests with no origin (curl, the CLIs, Alloy's MCP
+/// clients), the desktop app (`tauri://localhost`, `http://tauri.localhost`),
+/// pages served on this machine's loopback (the dev servers), and the page
+/// Alloy served itself, whose origin is the host the request was sent to,
+/// directly or through a tunnel that keeps the host. Turned away: every other
+/// site, and pages with no origin of their own (`Origin: null`), such as a VM
+/// thread's page in the Files view (`routes::vault_files`).
+pub async fn refuse_foreign_origin(request: Request<axum::body::Body>, next: Next) -> Result<Response, StatusCode> {
+    if let Some(origin) = request.headers().get(axum::http::header::ORIGIN) {
+        if !trusted_origin(origin.to_str().unwrap_or(""), request.headers()) {
+            tracing::warn!(
+                "Rejected a request from the page {:?}: {}",
+                String::from_utf8_lossy(origin.as_bytes()),
+                request.uri().path()
+            );
+            return Err(StatusCode::FORBIDDEN);
+        }
     }
     Ok(next.run(request).await)
+}
+
+fn trusted_origin(origin: &str, headers: &axum::http::HeaderMap) -> bool {
+    // `null`, and anything else that isn't a URL, fails here.
+    let Ok(url) = reqwest::Url::parse(origin) else { return false };
+    if url.scheme() == "tauri" {
+        return true;
+    }
+    let Some(host) = url.host_str() else { return false };
+    if ["tauri.localhost", "localhost", "127.0.0.1", "[::1]"].contains(&host) {
+        return true;
+    }
+    let authority = match url.port() {
+        Some(port) => format!("{host}:{port}"),
+        None => host.to_string(),
+    };
+    [axum::http::header::HOST.as_str(), "x-forwarded-host"]
+        .iter()
+        .filter_map(|name| headers.get(*name)?.to_str().ok())
+        .any(|sent_to| sent_to.eq_ignore_ascii_case(&authority))
 }
 
 /// Gate requests that arrived via `tailscale serve`'s reverse proxy when the
@@ -126,7 +156,7 @@ mod tests {
         assert!(!is_allowed(IpAddr::V4(Ipv4Addr::new(192, 168, 1, 1))));
     }
 
-    mod opaque_origin {
+    mod foreign_origin {
         use axum::{
             Router,
             body::Body,
@@ -141,11 +171,12 @@ mod tests {
                 .route("/api/fs/readTextFile", post(|| async { "the vault" }))
                 .route("/api/watch", get(|| async { "events" }))
                 .layer(tower_http::cors::CorsLayer::very_permissive())
-                .layer(axum::middleware::from_fn(super::super::refuse_opaque_origin))
+                .layer(axum::middleware::from_fn(super::super::refuse_foreign_origin))
         }
 
-        async fn status(method: &str, path: &str, origin: Option<&str>) -> StatusCode {
-            let mut request = Request::builder().method(method).uri(path);
+        /// A request to `path` sent to `host`, from a page at `origin`.
+        async fn status(method: &str, path: &str, origin: Option<&str>, host: &str) -> StatusCode {
+            let mut request = Request::builder().method(method).uri(path).header("host", host);
             if let Some(origin) = origin {
                 request = request.header("origin", origin);
             }
@@ -155,19 +186,67 @@ mod tests {
             app().oneshot(request.body(Body::empty()).unwrap()).await.unwrap().status()
         }
 
+        const ROUTES: [(&str, &str); 3] =
+            [("POST", "/api/fs/readTextFile"), ("OPTIONS", "/api/fs/readTextFile"), ("GET", "/api/watch")];
+
         #[tokio::test]
         async fn a_sandboxed_page_reaches_nothing() {
-            for (method, path) in [("POST", "/api/fs/readTextFile"), ("OPTIONS", "/api/fs/readTextFile"), ("GET", "/api/watch")] {
-                assert_eq!(status(method, path, Some("null")).await, StatusCode::FORBIDDEN, "{method} {path}");
-                assert_eq!(status(method, path, Some("Null")).await, StatusCode::FORBIDDEN, "{method} {path}");
+            for (method, path) in ROUTES {
+                for origin in ["null", "Null"] {
+                    assert_eq!(status(method, path, Some(origin), "127.0.0.1:3001").await, StatusCode::FORBIDDEN, "{method} {path}");
+                }
+            }
+        }
+
+        /// Any site open in a browser on this machine or the tailnet, which
+        /// the address allowlist lets through, calling Alloy's port.
+        #[tokio::test]
+        async fn another_site_reaches_nothing_not_even_the_watch_socket() {
+            for (method, path) in ROUTES {
+                for (origin, host) in [
+                    ("https://evil.example", "localhost:3001"),
+                    ("https://evil.example", "100.101.102.103:3001"),
+                    ("http://100.101.102.103:3001.evil.example", "100.101.102.103:3001"),
+                    ("https://alloy.example:8443", "alloy.example"),
+                    ("not a url", "localhost:3001"),
+                ] {
+                    assert_eq!(status(method, path, Some(origin), host).await, StatusCode::FORBIDDEN, "{origin} -> {host}: {method} {path}");
+                }
             }
         }
 
         #[tokio::test]
         async fn the_app_and_requests_without_an_origin_get_through() {
-            for origin in [None, Some("tauri://localhost"), Some("http://localhost:1420"), Some("https://alloy.example")] {
-                assert_eq!(status("POST", "/api/fs/readTextFile", origin).await, StatusCode::OK, "{origin:?}");
+            for (origin, host) in [
+                (None, "127.0.0.1:3001"),
+                // The desktop app, on macOS and elsewhere.
+                (Some("tauri://localhost"), "127.0.0.1:53124"),
+                (Some("http://tauri.localhost"), "127.0.0.1:53124"),
+                // Dev servers on this machine.
+                (Some("http://localhost:1420"), "127.0.0.1:3030"),
+                (Some("http://127.0.0.1:1430"), "127.0.0.1:4330"),
+                // The page Alloy served, over Tailscale and through a tunnel.
+                (Some("http://100.101.102.103:3001"), "100.101.102.103:3001"),
+                (Some("http://smusmini:3001"), "SMUSMINI:3001"),
+                (Some("https://alloy.example"), "alloy.example"),
+            ] {
+                for (method, path) in ROUTES {
+                    assert_eq!(status(method, path, origin, host).await, StatusCode::OK, "{origin:?} -> {host}: {method} {path}");
+                }
             }
+        }
+
+        #[tokio::test]
+        async fn a_proxy_that_rewrites_the_host_may_name_it_in_x_forwarded_host() {
+            let request = Request::builder()
+                .method("POST")
+                .uri("/api/fs/readTextFile")
+                .header("host", "127.0.0.1:3001")
+                .header("x-forwarded-host", "alloy.example")
+                .header("origin", "https://alloy.example")
+                .body(Body::empty())
+                .unwrap();
+            assert_eq!(app().oneshot(request).await.unwrap().status(), StatusCode::OK);
         }
     }
 

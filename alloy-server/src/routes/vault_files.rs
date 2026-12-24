@@ -4,7 +4,7 @@
 //! Everything served here may have been written by a coding agent
 //! (`crate::workspace`), so every response is locked down: a sandbox policy
 //! gives a page an origin of its own that can call nothing of Alloy's (and
-//! `auth::refuse_opaque_origin` turns away what it tries), `nosniff` keeps a
+//! `auth::refuse_foreign_origin` turns away what it tries), `nosniff` keeps a
 //! note from being run as a script, links aren't followed, and `config.yaml`
 //! isn't served. A page's `localStorage` is replaced by one Alloy keeps in the
 //! vault: its data, saved beside it as `.<name>.storage.json`, is written into

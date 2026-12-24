@@ -76,7 +76,8 @@ pub fn build_router(state: AppState) -> Router {
     // `very_permissive` mirrors the request origin (rather than `*`) and
     // permits credentials, methods, and headers freely. This matters in
     // WKWebView (Tauri's webview on macOS) which is stricter than Chrome
-    // about how CORS preflight responses are shaped.
+    // about how CORS preflight responses are shaped. Only Alloy's own pages
+    // get this far: `auth::refuse_foreign_origin` turns the rest away first.
     let cors = CorsLayer::very_permissive();
 
     Router::new()
@@ -111,6 +112,6 @@ pub fn build_router(state: AppState) -> Router {
         // time (see routes::fs::write_file); text/stream bodies stay small.
         .layer(DefaultBodyLimit::max(32 * 1024 * 1024))
         // Outermost, so it turns away even the CORS preflight.
-        .layer(axum::middleware::from_fn(auth::refuse_opaque_origin))
+        .layer(axum::middleware::from_fn(auth::refuse_foreign_origin))
         .with_state(state)
 }
