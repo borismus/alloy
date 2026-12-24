@@ -417,14 +417,19 @@ impl ThreadRuntime {
     }
 }
 
-/// Run [`ThreadRuntime::recover_interrupted`] in the background.
+/// Run [`ThreadRuntime::recover_interrupted`] in the background, then sweep
+/// idle VM threads now and every few hours: Alloy can stay open for weeks.
 pub fn spawn_recovery(runtime: Arc<ThreadRuntime>) {
     tokio::spawn(async move {
         if let Err(e) = runtime.recover_interrupted().await {
             tracing::warn!("interrupted-thread recovery failed: {e}");
         }
-        let snapshot = runtime.live.snapshot();
-        crate::workspace::sweep(&snapshot.config, &snapshot.tools.sandbox).await;
+        let mut every = tokio::time::interval(std::time::Duration::from_secs(6 * 60 * 60));
+        loop {
+            every.tick().await;
+            let snapshot = runtime.live.snapshot();
+            crate::workspace::sweep(&snapshot.config, &snapshot.tools.sandbox).await;
+        }
     });
 }
 

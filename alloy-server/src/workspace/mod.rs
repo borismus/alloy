@@ -120,28 +120,81 @@ fn workspaces_root(config: &Config) -> PathBuf {
         .unwrap_or_else(|| expand_home("~/Library/Application Support/Alloy/workspaces"))
 }
 
-/// How long a task's workbench and session are kept after its last turn.
+/// How long a thread's workbench and session are kept after its last turn.
 /// Its results, in the vault, are the user's to keep or delete.
 pub const WORKBENCH_KEPT: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
-/// Free the disk of tasks idle for [`WORKBENCH_KEPT`]: their workbench
-/// (`/work`) and session store go, so a later reply starts a new session
-/// with the whole conversation. Also deletes VMs a crash or an older Alloy
-/// left. Runs as Alloy starts.
+/// How long a thread's build output and download caches are kept after its
+/// last turn. They are what fills a disk (a Rust build is a couple of
+/// gigabytes) and can all be made again; its code, the tools it installed and
+/// its session stay until [`WORKBENCH_KEPT`].
+pub const BUILD_OUTPUT_KEPT: Duration = Duration::from_secs(3 * 24 * 60 * 60);
+
+/// Download caches, by their place under /work (see the image's environment
+/// in `sandbox`).
+const CACHES: [&str; 3] = [".cache", ".cargo/registry", ".cargo/git"];
+
+/// The least free disk space a VM thread starts or runs a turn with: a turn
+/// can write a few gigabytes, and a nearly full startup disk slows the whole
+/// Mac.
+pub const MIN_FREE_BYTES: u64 = 10_000_000_000;
+
+/// Refuse to start a VM thread's turn on a nearly full disk.
+fn check_disk(config: &Config) -> Result<(), String> {
+    let root = workspaces_root(config);
+    std::fs::create_dir_all(&root).map_err(|e| format!("Couldn't create {}: {e}", root.display()))?;
+    let free = fs2::available_space(&root).map_err(|e| format!("Couldn't check the free disk space: {e}"))?;
+    enough_space(free)
+}
+
+fn enough_space(free: u64) -> Result<(), String> {
+    if free >= MIN_FREE_BYTES {
+        return Ok(());
+    }
+    Err(format!(
+        "Only {:.1} GB of disk is free on this machine, and a VM thread needs at least {} GB to work in. \
+         Free some space, then try again.",
+        free as f64 / 1e9,
+        MIN_FREE_BYTES / 1_000_000_000
+    ))
+}
+
+/// Free the disk of idle threads: after [`BUILD_OUTPUT_KEPT`] their build
+/// output and caches go; after [`WORKBENCH_KEPT`] their whole workbench
+/// (`/work`) and session store, so a later reply starts a new session with
+/// the whole conversation. Also deletes VMs a crash or an older Alloy left.
+/// Runs as Alloy starts, and every few hours while it runs.
 pub async fn sweep(config: &Config, sandbox: &Arc<dyn Sandbox>) {
     sandbox.sweep().await;
     sweep_workbenches(&workspaces_root(config), std::time::SystemTime::now());
 }
 
+fn modified(path: &Path) -> Option<std::time::SystemTime> {
+    std::fs::metadata(path).and_then(|m| m.modified()).ok()
+}
+
+/// When a thread last ran: `last-turn` is touched as each turn starts. Older
+/// state, from before it was, goes by its folders, which clearing its build
+/// output would make look new.
+fn last_turn(state: &Path) -> Option<std::time::SystemTime> {
+    modified(&state.join("last-turn")).or_else(|| ["work", "claude"].iter().filter_map(|d| modified(&state.join(d))).max())
+}
+
 fn sweep_workbenches(root: &Path, now: std::time::SystemTime) {
     for entry in std::fs::read_dir(root).into_iter().flatten().flatten() {
         let state = entry.path();
-        let last = ["last-turn", "work", "claude"]
-            .iter()
-            .filter_map(|name| std::fs::metadata(state.join(name)).and_then(|m| m.modified()).ok())
-            .max();
-        let idle = last.and_then(|t| now.duration_since(t).ok()).is_some_and(|idle| idle > WORKBENCH_KEPT);
-        if !idle {
+        let Some(last) = last_turn(&state) else { continue };
+        let idle = now.duration_since(last).unwrap_or_default();
+        if idle <= BUILD_OUTPUT_KEPT {
+            continue;
+        }
+        if idle <= WORKBENCH_KEPT {
+            let cleared = state.join("build-output-cleared");
+            // Once in each idle spell.
+            if modified(&cleared).is_none_or(|at| at < last) {
+                clear_build_output(&state.join("work"));
+                let _ = std::fs::write(&cleared, b"");
+            }
             continue;
         }
         for dir in ["work", "claude"] {
@@ -153,6 +206,46 @@ fn sweep_workbenches(root: &Path, now: std::time::SystemTime) {
             }
         }
     }
+}
+
+/// Delete what a workbench can make again: download caches, `node_modules`,
+/// and folders tagged as caches (`CACHEDIR.TAG`, as Cargo's `target` is).
+/// The checkouts, the tools installed under `.local` and the session stay.
+fn clear_build_output(work: &Path) {
+    let remove = |dir: &Path| {
+        tracing::info!("clearing the idle build output {}", dir.display());
+        if let Err(e) = std::fs::remove_dir_all(dir) {
+            tracing::warn!("couldn't remove {}: {e}", dir.display());
+        }
+    };
+    for cache in CACHES {
+        let dir = work.join(cache);
+        if std::fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) {
+            remove(&dir);
+        }
+    }
+    fn walk(dir: &Path, depth: usize, remove: &dyn Fn(&Path)) {
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            // Not followed through links: a real folder only.
+            if !entry.file_type().is_ok_and(|t| t.is_dir()) {
+                continue;
+            }
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            // `.local` holds installed tools (npm -g keeps a node_modules
+            // there); the caches beside it went above; `.git` is history.
+            if (depth == 0 && name.starts_with('.')) || name == ".git" {
+                continue;
+            }
+            let path = entry.path();
+            if name == "node_modules" || path.join("CACHEDIR.TAG").is_file() {
+                remove(&path);
+            } else if depth < 8 {
+                walk(&path, depth + 1, remove);
+            }
+        }
+    }
+    walk(work, 0, &remove);
 }
 
 /// Whether `model` runs on the Claude Code provider.
@@ -307,6 +400,7 @@ pub struct WorkspaceProvider {
 impl WorkspaceProvider {
     async fn run(&self, name: &str, req: StreamRequest) -> anyhow::Result<StreamResult> {
         self.sandbox.available().await.map_err(anyhow::Error::msg)?;
+        check_disk(&self.config).map_err(anyhow::Error::msg)?;
         let claude = claude_token(&self.config).map_err(anyhow::Error::msg)?;
         let github = match &self.header.repo {
             Some(repo) => {
@@ -512,7 +606,9 @@ fn system_prompt(repo: Option<&str>, memory: Option<&str>) -> String {
          them). You aren't root and can't use apt: for a tool usually installed that way, use \
          a pip or npm package that ships it (such as ffmpeg-static) or a static binary in \
          /work/.local/bin. What you install with pip, npm (including -g), cargo, go or uv goes \
-         under /work and is still there next turn; anything else is gone when the turn ends. Don't download other browsers or large tools \
+         under /work and is still there next turn; anything else is gone when the turn ends. After a few \
+         idle days, build output, node_modules and download caches under /work are cleared to save \
+         disk: rebuild or reinstall them when they're missing. Don't download other browsers or large tools \
          only to double-check your work. Links (symlinks) are deleted from /out. Nobody \
          is watching while you work, so don't stop to ask questions: make reasonable \
          assumptions, say what they were, and finish the task. The user may reply later; you \
@@ -574,6 +670,7 @@ pub async fn execute_tool(registry: &Arc<ToolRegistry>, ctx: &ToolContext, input
         return Err("spawn_vm_thread is only available in an ordinary chat.".into());
     };
     can_run(registry).await?;
+    check_disk(&registry.config)?;
     let required = |key: &str| {
         input_string(input, key)
             .map(str::trim)

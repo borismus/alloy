@@ -579,6 +579,65 @@ fn idle_workbenches_are_removed_and_results_and_recent_tasks_kept() {
     assert!(recent.join("work/repo").exists() && recent.join("claude/projects").exists());
 }
 
+#[test]
+fn after_a_few_idle_days_build_output_goes_and_the_code_tools_and_session_stay() {
+    let dir = tempfile::tempdir().unwrap();
+    let now = std::time::SystemTime::now();
+    let days = |n: u64| now - Duration::from_secs(n * 24 * 60 * 60);
+    let state = dir.path().join("task");
+    let work = state.join("work");
+    let files = [
+        "repo/src/main.rs",
+        "repo/.git/HEAD",
+        "repo/target/CACHEDIR.TAG",
+        "repo/target/debug/app",
+        "repo/web/node_modules/left-pad/index.js",
+        "repo/vendor/kept.txt",
+        ".cache/pip/wheel",
+        ".cargo/registry/index/crate",
+        ".cargo/bin/tool",
+        ".local/bin/ffmpeg",
+        ".local/lib/node_modules/semver/index.js",
+    ];
+    for file in files {
+        std::fs::create_dir_all(work.join(file).parent().unwrap()).unwrap();
+        std::fs::write(work.join(file), b"x").unwrap();
+    }
+    std::fs::create_dir_all(state.join("claude/projects")).unwrap();
+    // A link out of the workbench is never followed.
+    let outside = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(outside.path().join("node_modules")).unwrap();
+    std::os::unix::fs::symlink(outside.path(), work.join("repo/link")).unwrap();
+    std::fs::write(state.join("last-turn"), b"").unwrap();
+    std::fs::File::open(state.join("last-turn")).unwrap().set_modified(days(2)).unwrap();
+
+    sweep_workbenches(dir.path(), now);
+    assert!(work.join("repo/target/debug/app").exists(), "two idle days: nothing goes yet");
+
+    sweep_workbenches(dir.path(), now + Duration::from_secs(2 * 24 * 60 * 60));
+    for gone in ["repo/target", "repo/web/node_modules", ".cache", ".cargo/registry"] {
+        assert!(!work.join(gone).exists(), "{gone} should be cleared");
+    }
+    for kept in ["repo/src/main.rs", "repo/.git/HEAD", "repo/vendor/kept.txt", ".cargo/bin/tool", ".local/bin/ffmpeg", ".local/lib/node_modules/semver/index.js"] {
+        assert!(work.join(kept).exists(), "{kept} should stay");
+    }
+    assert!(state.join("claude/projects").exists());
+    assert!(outside.path().join("node_modules").exists(), "a link's target is left alone");
+
+    // Clearing doesn't restart the clock: 30 days after the last turn, the
+    // whole workbench goes.
+    sweep_workbenches(dir.path(), now + Duration::from_secs(29 * 24 * 60 * 60));
+    assert!(!work.exists() && !state.join("claude").exists());
+}
+
+#[test]
+fn a_vm_thread_wont_start_a_turn_on_a_nearly_full_disk() {
+    assert!(enough_space(MIN_FREE_BYTES).is_ok());
+    assert!(enough_space(200_000_000_000).is_ok());
+    let refused = enough_space(6_250_000_000).unwrap_err();
+    assert!(refused.contains("Only 6.2 GB") && refused.contains("at least 10 GB"), "{refused}");
+}
+
 fn walk(dir: &Path) -> Vec<PathBuf> {
     let mut files = Vec::new();
     for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
