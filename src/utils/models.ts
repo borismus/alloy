@@ -8,6 +8,7 @@ export const PROVIDER_NAMES: Record<ProviderType, string> = {
   openrouter: 'OpenRouter',
   'claude-cli': 'Anthropic Claude (subscription)',
   'codex-cli': 'OpenAI Codex (subscription)',
+  'agy-cli': 'Google Antigravity (subscription)',
   mlx: 'oMLX',
 };
 
@@ -24,6 +25,7 @@ export const PROVIDER_TAGS: Record<ProviderType, string> = {
   openrouter: 'OR',
   'claude-cli': 'ANT',
   'codex-cli': 'OAI',
+  'agy-cli': 'AGY',
   mlx: 'MLX',
 };
 

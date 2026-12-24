@@ -44,9 +44,10 @@ pub async fn fallback(request: Request) -> Response {
     let method = request.method().clone();
     let path = request.uri().path().trim_start_matches('/').to_string();
 
-    // Anything under /api/ that wasn't matched by a real route is a genuine
-    // 404 — don't serve the SPA as a fallback there (would confuse callers).
-    if path.starts_with("api/") {
+    // Anything under /api/ or /.well-known/ that wasn't matched by a real
+    // route is a genuine 404 — don't serve the SPA as a fallback there (would
+    // confuse API callers and MCP clients probing OAuth metadata).
+    if path.starts_with("api/") || path.starts_with(".well-known/") {
         return (StatusCode::NOT_FOUND, "endpoint not found\n").into_response();
     }
 
@@ -135,5 +136,15 @@ mod tests {
     #[tokio::test]
     async fn leaves_api_responses_uncompressed() {
         assert_eq!(encoding("/api/stream/active", Some("br, gzip")).await, None);
+    }
+
+    #[tokio::test]
+    async fn returns_404_for_well_known_paths() {
+        let req = Request::builder()
+            .uri("/.well-known/oauth-protected-resource")
+            .body(Body::empty())
+            .unwrap();
+        let res = fallback(req).await;
+        assert_eq!(res.status(), StatusCode::NOT_FOUND);
     }
 }

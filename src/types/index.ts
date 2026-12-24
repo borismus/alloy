@@ -1,6 +1,6 @@
 // Core types for Alloy
 
-export type ProviderType = 'anthropic' | 'openai' | 'gemini' | 'grok' | 'openrouter' | 'claude-cli' | 'codex-cli' | 'mlx';
+export type ProviderType = 'anthropic' | 'openai' | 'gemini' | 'grok' | 'openrouter' | 'claude-cli' | 'codex-cli' | 'agy-cli' | 'mlx';
 
 /** Minimal conversation reference for wiki-link title lookups */
 export interface ConversationInfo {

@@ -40,6 +40,17 @@ it('shows one recovery instruction for the affected provider on this server', as
   expect(screen.queryByText('other needs a login')).toBeNull();
 });
 
+it('shows agy login recovery instructions for an agy provider', async () => {
+  vi.mocked(fetch).mockResolvedValueOnce(Response.json({
+    currentHost: 'smusmini',
+    providers: [{ id: 'agy-cli', adapter: 'agy', needsLogin: true }],
+  }));
+  render(<ThemeProvider><Settings onClose={vi.fn()} vaultPath="/" externalEditor="system" onExternalEditorChange={vi.fn()} /></ThemeProvider>);
+  expect(await screen.findByText('agy-cli needs a login')).toBeTruthy();
+  expect(screen.getByText('agy login')).toBeTruthy();
+  expect(screen.queryByText('claude setup-token')).toBeNull();
+});
+
 it('shows the current Alloy version in Updates', async () => {
   render(
     <ThemeProvider>

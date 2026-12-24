@@ -207,6 +207,7 @@ pub enum ProviderKind {
 pub enum CliAdapter {
     Claude,
     Codex,
+    Agy,
 }
 
 /// Resolved email-notification settings. `Some` only when `services.email` is
@@ -380,7 +381,7 @@ pub(crate) fn parse_raw_config(text: &str) -> anyhow::Result<RawConfig> {
                 provider.id
             ),
             ProviderKind::Cli if provider.adapter.is_none() => anyhow::bail!(
-                "provider '{}': `kind: cli` requires `adapter: claude` or `adapter: codex`",
+                "provider '{}': `kind: cli` requires `adapter: claude`, `adapter: codex`, or `adapter: agy`",
                 provider.id
             ),
             ProviderKind::Cli if provider.local.is_some() => anyhow::bail!(
@@ -388,7 +389,7 @@ pub(crate) fn parse_raw_config(text: &str) -> anyhow::Result<RawConfig> {
                 provider.id
             ),
             ProviderKind::Cli
-                if provider.adapter == Some(CliAdapter::Codex)
+                if provider.adapter != Some(CliAdapter::Claude)
                     && provider.oauth_token.as_deref().is_some_and(|s| !s.trim().is_empty()) =>
             {
                 anyhow::bail!(
@@ -660,15 +661,16 @@ mod tests {
     #[test]
     fn cli_adapters_parse() {
         let raw = parse_raw_config(
-            "version: 2\nproviders:\n  - id: claude-cli\n    kind: cli\n    adapter: claude\n    oauthToken: sk-ant-oat-xyz\n  - id: codex-cli\n    kind: cli\n    adapter: codex\n",
+            "version: 2\nproviders:\n  - id: claude-cli\n    kind: cli\n    adapter: claude\n    oauthToken: sk-ant-oat-xyz\n  - id: codex-cli\n    kind: cli\n    adapter: codex\n  - id: agy-cli\n    kind: cli\n    adapter: agy\n",
         )
         .unwrap();
         let cfg = Config::from_raw(raw);
-        assert_eq!(ids(&cfg), vec!["claude-cli", "codex-cli"]);
+        assert_eq!(ids(&cfg), vec!["claude-cli", "codex-cli", "agy-cli"]);
         assert_eq!(cfg.providers[0].kind, ProviderKind::Cli);
         assert_eq!(cfg.providers[0].adapter, Some(CliAdapter::Claude));
         assert_eq!(cfg.providers[0].oauth_token.as_deref(), Some("sk-ant-oat-xyz"));
         assert_eq!(cfg.providers[1].adapter, Some(CliAdapter::Codex));
+        assert_eq!(cfg.providers[2].adapter, Some(CliAdapter::Agy));
     }
 
     #[test]
@@ -704,6 +706,14 @@ mod tests {
         .is_err());
         assert!(parse_raw_config(
             "version: 2\nproviders:\n  - id: broken\n    kind: cli\n    adapter: codex\n    oauthToken: nope\n"
+        )
+        .is_err());
+        assert!(parse_raw_config(
+            "version: 2\nproviders:\n  - id: broken\n    kind: cli\n    adapter: agy\n    oauthToken: nope\n"
+        )
+        .is_err());
+        assert!(parse_raw_config(
+            "version: 2\nproviders:\n  - id: broken\n    kind: cli\n    adapter: agy\n    local: true\n"
         )
         .is_err());
         assert!(parse_raw_config(

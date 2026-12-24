@@ -17,6 +17,8 @@ describe('provider labels', () => {
     expect(providerTag('mlx-local', 'mlx-local/qwen')).toBe('MLX');
     // Non-MLX custom ids keep the prettified fallback.
     expect(providerLabel('acme', 'acme/foo')).toBe('Acme');
+    expect(providerLabel('agy-cli', 'agy-cli/gemini-4-neon-high')).toBe('Google Antigravity (subscription)');
+    expect(providerTag('agy-cli', 'agy-cli/gemini-4-neon-high')).toBe('AGY');
   });
 });
 

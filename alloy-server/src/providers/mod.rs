@@ -4,6 +4,7 @@
 //! other compatible upstreams). Subscription CLIs use `kind: cli` with a
 //! Claude or Codex adapter.
 
+pub mod cli_agy;
 pub mod cli_claude;
 pub mod cli_codex;
 pub mod openai_compatible;
@@ -510,6 +511,7 @@ const KNOWN_PROVIDER_IDS: &[&str] = &[
     "openrouter",
     "claude-cli",
     "codex-cli",
+    "agy-cli",
     "mlx",
 ];
 
@@ -628,6 +630,7 @@ pub fn build_provider(cfg: &ProviderConfig) -> Option<ProviderArc> {
         ProviderKind::Cli => match cfg.adapter {
             Some(CliAdapter::Claude) => Arc::new(cli_claude::CliClaudeProvider::new(cfg)),
             Some(CliAdapter::Codex) => Arc::new(cli_codex::CliCodexProvider::new(cfg)),
+            Some(CliAdapter::Agy) => Arc::new(cli_agy::CliAgyProvider::new(cfg)),
             None => return None,
         },
     })

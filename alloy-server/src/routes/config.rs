@@ -77,6 +77,7 @@ fn adapter_str(adapter: Option<CliAdapter>) -> Option<&'static str> {
     match adapter {
         Some(CliAdapter::Claude) => Some("claude"),
         Some(CliAdapter::Codex) => Some("codex"),
+        Some(CliAdapter::Agy) => Some("agy"),
         None => None,
     }
 }
@@ -367,6 +368,7 @@ mod tests {
         assert_eq!(kind_str(ProviderKind::Cli), "cli");
         assert_eq!(adapter_str(Some(CliAdapter::Claude)), Some("claude"));
         assert_eq!(adapter_str(Some(CliAdapter::Codex)), Some("codex"));
+        assert_eq!(adapter_str(Some(CliAdapter::Agy)), Some("agy"));
         assert_eq!(adapter_str(None), None);
     }
 

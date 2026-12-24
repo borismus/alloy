@@ -114,6 +114,7 @@ export function VaultSetup({ onVaultSelected, onExistingVault, onError }: VaultS
       case 'openrouter': return 'OpenRouter';
       case 'claude-cli': return 'Claude (subscription)';
       case 'codex-cli': return 'Codex (subscription)';
+      case 'agy-cli': return 'Antigravity (subscription)';
       case 'mlx': return 'oMLX';
     }
   };

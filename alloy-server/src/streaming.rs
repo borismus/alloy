@@ -716,7 +716,9 @@ async fn run_stream(
             // Persist partial content, tool history, and the error on one
             // assistant record before signalling the client. The backend owns
             // this write; the frontend must not race it with a stale reload.
-            let failure_kind = e.is::<crate::providers::cli_claude::ClaudeLoginRejected>().then_some("provider_login_required");
+            let failure_kind = (e.is::<crate::providers::cli_claude::ClaudeLoginRejected>()
+                || e.is::<crate::providers::cli_agy::AgyLoginRejected>())
+            .then_some("provider_login_required");
             let persisted = persist_conversation_error(&session, &vault, &params, &msg, failure_kind).await;
             mark_error(&session, msg, persisted, failure_kind);
         }

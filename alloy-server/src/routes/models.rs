@@ -18,7 +18,8 @@ use serde::{Deserialize, Deserializer, Serialize};
 use crate::{
     config::{CliAdapter, Config, ProviderConfig, ProviderKind},
     providers::{
-        cli_claude::CliClaudeProvider, cli_codex::CliCodexProvider, DiscoveredModel, Provider,
+        cli_agy::CliAgyProvider, cli_claude::CliClaudeProvider, cli_codex::CliCodexProvider,
+        DiscoveredModel, Provider,
     },
     AppState,
 };
@@ -335,6 +336,50 @@ fn codex_default_model(provider_id: &str, resolved: Option<&DiscoveredModel>) ->
     )
 }
 
+fn agy_default_model(provider_id: &str, resolved: Option<&DiscoveredModel>) -> ModelInfo {
+    cli_model_info(
+        provider_id,
+        DiscoveredModel {
+            id: "default".to_string(),
+            name: resolved
+                .map(|model| format!("Antigravity (default: {})", model.name))
+                .unwrap_or_else(|| "Antigravity (default)".to_string()),
+            context_window: resolved
+                .and_then(|model| model.context_window)
+                .or(Some(1_048_576)),
+            is_default: true,
+        },
+        ContextWindowSource::Assumed,
+    )
+}
+
+fn fallback_agy_models(provider_id: &str) -> Vec<ModelInfo> {
+    let mut models = vec![agy_default_model(provider_id, None)];
+    models.extend(
+        [
+            ("gemini-4-neon-high", "Gemini Neon (High)"),
+            ("gemini-4-neon-medium", "Gemini Neon (Medium)"),
+            ("gemini-4-carbon-high", "Gemini Carbon (High)"),
+            ("gemini-4-hydrogen-medium", "Gemini Hydrogen (Medium)"),
+            ("gemini-4-hydrogen-low", "Gemini Hydrogen (Low)"),
+        ]
+        .into_iter()
+        .map(|(id, name)| {
+            cli_model_info(
+                provider_id,
+                DiscoveredModel {
+                    id: id.to_string(),
+                    name: name.to_string(),
+                    context_window: Some(1_048_576),
+                    is_default: false,
+                },
+                ContextWindowSource::Assumed,
+            )
+        }),
+    );
+    models
+}
+
 async fn list_models(State(state): State<AppState>) -> Json<Vec<ModelInfo>> {
     let live = state.live.snapshot();
     let models = state.model_cache.models(&live.config).await;
@@ -379,6 +424,31 @@ async fn discover_provider_models(config: &ProviderConfig) -> (Vec<ModelInfo>, b
                     Err(error) => {
                         tracing::warn!("{} Codex model discovery failed: {}", config.id, error);
                         (vec![codex_default_model(&config.id, None)], false)
+                    }
+                };
+                if !provider.supports_images("") {
+                    for model in &mut models {
+                        model.supports_images = Some(false);
+                    }
+                }
+                (models, complete)
+            }
+            Some(CliAdapter::Agy) => {
+                let provider = CliAgyProvider::new(config);
+                let (mut models, complete) = match provider.discover_models().await {
+                    Ok(discovered) => {
+                        let mut models = vec![agy_default_model(
+                            &config.id,
+                            discovered.iter().find(|model| model.is_default),
+                        )];
+                        models.extend(discovered.into_iter().map(|model| {
+                            cli_model_info(&config.id, model, ContextWindowSource::Assumed)
+                        }));
+                        (models, true)
+                    }
+                    Err(error) => {
+                        tracing::warn!("{} Antigravity model discovery failed: {}", config.id, error);
+                        (fallback_agy_models(&config.id), false)
                     }
                 };
                 if !provider.supports_images("") {
@@ -623,6 +693,11 @@ mod tests {
         assert_eq!(codex.key, "codex-cli/default");
         assert_eq!(codex.name, "Codex (default: GPT Best)");
         assert!(!codex.local);
+
+        let agy_fallback = fallback_agy_models("agy-cli");
+        assert_eq!(agy_fallback[0].key, "agy-cli/default");
+        assert!(agy_fallback.iter().any(|m| m.key == "agy-cli/gemini-4-neon-high"));
+        assert!(agy_fallback.iter().all(|m| !m.local));
     }
 
     fn model(key: &str) -> ModelInfo {
@@ -659,6 +734,8 @@ mod tests {
         // Claude's stream-json protocol carries base64 image blocks (verified
         // end to end against the real CLI).
         assert!(CliClaudeProvider::new(&cfg(CliAdapter::Claude)).supports_images(""));
+        // Antigravity ACP carries base64 image prompt blocks.
+        assert!(CliAgyProvider::new(&cfg(CliAdapter::Agy)).supports_images(""));
     }
 
     #[test]
@@ -709,6 +786,11 @@ mod tests {
         assert!(!pdfs(&cfg(
             ProviderKind::Cli,
             Some(CliAdapter::Codex),
+            None
+        )));
+        assert!(!pdfs(&cfg(
+            ProviderKind::Cli,
+            Some(CliAdapter::Agy),
             None
         )));
         assert!(pdfs(&cfg(
