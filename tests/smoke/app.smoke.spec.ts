@@ -785,3 +785,34 @@ test('a local model keeps its Local tag while its host is unreachable', async ({
   const cloudRow = page.locator('.timeline-item', { hasText: 'Welcome to Alloy' });
   await expect(cloudRow.getByText('Local', { exact: true })).toHaveCount(0);
 });
+
+test('a coding task page runs locked down in Files and keeps its data in the vault', async ({ page }) => {
+  const vault = process.env.ALLOY_SMOKE_VAULT!;
+  const stored = join(vault, 'outputs/demo-task/.index.html.storage.json');
+  await unlink(stored).catch(() => {});
+
+  await page.getByRole('button', { name: 'Files' }).click();
+  const root = page.getByRole('list', { name: 'Files in your vault' });
+  await expect(root.getByRole('button', { name: /outputs/ })).toBeVisible();
+  await expect(root.getByRole('button', { name: /memory\.md/ })).toBeVisible();
+  // config.yaml holds API keys: never listed.
+  await expect(root.getByRole('button', { name: /config\.yaml/ })).toHaveCount(0);
+
+  await root.getByRole('button', { name: /outputs/ }).click();
+  await page.getByRole('button', { name: /demo-task/ }).click();
+  await page.getByRole('button', { name: /index\.html/ }).click();
+
+  const frame = page.frameLocator('iframe.files-frame');
+  await expect(frame.locator('#count')).toHaveText('count 0');
+  await expect(frame.locator('#api')).toHaveText('api blocked');
+
+  await frame.locator('#mark').click();
+  await expect(frame.locator('#count')).toHaveText('saved 1');
+  await expect.poll(async () => readFile(stored, 'utf8').catch(() => '')).toBe('{"count":"1"}');
+
+  // Opened again, the page has what it saved.
+  await page.getByRole('button', { name: /demo-task/ }).click();
+  await page.getByRole('button', { name: /index\.html/ }).click();
+  await expect(frame.locator('#count')).toHaveText('count 1');
+  await unlink(stored).catch(() => {});
+});

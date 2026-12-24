@@ -21,6 +21,8 @@ import { ChatInterface, ChatInterfaceHandle } from './components/ChatInterface';
 import { Sidebar, SidebarHandle } from './components/Sidebar';
 import { Settings } from './components/Settings';
 import { NoteViewer } from './components/NoteViewer';
+import { FilesView } from './components/FilesView';
+import { FileOpenerContext } from './contexts/FileOpenerContext';
 import { FindInConversation, FindInConversationHandle } from './components/FindInConversation';
 // MobileNewConversation removed - ChatInterface handles both new and existing conversations
 import { UpdateChecker } from './components/UpdateChecker';
@@ -1055,6 +1057,20 @@ function AppContent() {
     }
   }, [isMobile, mobileView, selectedItem, config, availableModels.length]);
 
+  // Open a vault file or folder in the Files view, from a file chip or the
+  // sidebar. Back returns to where it was opened from.
+  const handleOpenFile = useCallback((path: string) => {
+    setDraftConversation(null);
+    setNoteContent(null);
+    navigateTo({ type: 'files', id: path });
+    if (isMobile) setMobileView('conversation');
+  }, [navigateTo, isMobile]);
+  // Moving between folders and files inside the view replaces the selection,
+  // so Back still leads out of it.
+  const handleBrowseFile = useCallback((path: string) => {
+    setSelectedItem({ type: 'files', id: path });
+  }, [setSelectedItem]);
+
   const handleSelectNote = async (filename: string) => {
     if (!vaultService.getVaultPath()) return;
     // Don't navigate to the same note we're already viewing
@@ -1401,6 +1417,7 @@ function AppContent() {
             onEdit={() => handleSelectNote('memory.md')}
           />
         )}
+        <FileOpenerContext.Provider value={handleOpenFile}>
         <div className="app">
         {isMobile ? (
           // Mobile layout - show one view at a time
@@ -1425,6 +1442,7 @@ function AppContent() {
               onDeleteConversation={handleDeleteConversation}
               onDeleteTask={handleDeleteTask}
               onDeleteNote={handleDeleteNote}
+              onOpenFiles={() => handleOpenFile('')}
             />
           ) : (
           <div className="main-panel" ref={mainPanelRef}>
@@ -1461,6 +1479,13 @@ function AppContent() {
                   }}
                 />
               </React.Suspense>
+            ) : selectedItem?.type === 'files' ? (
+              <FilesView
+                path={selectedItem.id}
+                onOpen={handleBrowseFile}
+                onBack={() => setMobileView('list')}
+                canGoBack={true}
+              />
             ) : selectedItem?.type === 'note' ? (
               // Mobile: viewing a note
               selectedNote ? (
@@ -1530,6 +1555,7 @@ function AppContent() {
               onDeleteConversation={handleDeleteConversation}
               onDeleteTask={handleDeleteTask}
               onDeleteNote={handleDeleteNote}
+              onOpenFiles={() => handleOpenFile('')}
             />
       <div className="main-panel" ref={mainPanelRef}>
         {showFind && (
@@ -1564,6 +1590,8 @@ function AppContent() {
               }}
             />
           </React.Suspense>
+        ) : selectedItem?.type === 'files' ? (
+          <FilesView path={selectedItem.id} onOpen={handleBrowseFile} onBack={goBack} canGoBack={canGoBack} />
         ) : selectedNote ? (
           <NoteViewer
             key={selectedNote.filename}
@@ -1619,6 +1647,7 @@ function AppContent() {
       <ToastContainer messages={toasts} onDismiss={dismissToast} />
       <DebugOverlay />
       </div>
+      </FileOpenerContext.Provider>
       </HeaderActionsProvider>
       </ProviderLocalityContext.Provider>
     </TaskProvider>

@@ -818,3 +818,15 @@
   font-size: var(--text-lg);
   line-height: 1;
 }
+
+/* A vault file a coding task made, linked under its reply: opens in Files. */
+.markdown-content a.file-chip {
+  color: var(--color-text);
+  text-decoration: none;
+  vertical-align: middle;
+  margin: var(--space-1) 0;
+}
+
+.markdown-content a.file-chip:hover {
+  background: var(--color-surface-hover);
+}

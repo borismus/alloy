@@ -1,4 +1,5 @@
 import React from 'react';
+import { useFileOpener } from '../contexts/FileOpenerContext';
 import { Components } from 'react-markdown';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import { isTauri } from '../services/api';
@@ -87,11 +88,35 @@ function lookupConversationTitle(conversationId: string, conversations?: Convers
 }
 
 // Create markdown components with wiki-link handling
+function VaultFileChip({ path, children }: { path: string; children?: React.ReactNode }) {
+  const open = useFileOpener();
+  if (!open) return React.createElement('span', { className: 'attachment-chip file-chip' }, children);
+  return React.createElement('a', {
+    href: '#',
+    className: 'attachment-chip file-chip',
+    title: `Open ${path}`,
+    onClick: (e: React.MouseEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      open(path);
+    },
+  }, children);
+}
+
 export function createMarkdownComponents(callbacks: WikiLinkCallbacks): Components {
   const { onNavigateToNote, onNavigateToConversation, conversations } = callbacks;
 
   return {
     a: ({ href, children }: { href?: string; children?: React.ReactNode }) => {
+      // A vault file a coding task made (`vault:outputs/...`): a chip that
+      // opens it in the Files view.
+      if (href?.startsWith('vault:')) {
+        // The markdown parser percent-encodes the link (spaces and all).
+        let path = href.slice('vault:'.length);
+        try { path = decodeURIComponent(path); } catch { /* keep it as written */ }
+        return React.createElement(VaultFileChip, { path }, children);
+      }
+
       // Handle provenance markers (&[[...]]) - these link to conversations with optional message ID.
       // Format: &[[conversationPath^messageId]] or &[[conversationPath^messageId|Label]]
       if (href?.startsWith('provenance:')) {

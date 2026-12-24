@@ -245,6 +245,8 @@ export interface Conversation {
   parentId?: string;
   threadStatus?: 'running' | 'done' | 'failed';
   threadHost?: string;
+  /** Set on a workspace thread: a coding agent in a VM (alloy-server/src/workspace). */
+  workspace?: { agent: string; repo?: string };
   messages: Message[];
   // ISO timestamp of the most recent compaction (auto or manual). Omitted if never compacted.
   lastCompactedAt?: string;
@@ -349,4 +351,5 @@ export type SelectedItem =
   | { type: 'conversation'; id: string }
   | { type: 'note'; id: string }      // id = filename
   | { type: 'task'; id: string }
+  | { type: 'files'; id: string }    // id = vault-relative path, '' for the vault
   | null;

@@ -98,7 +98,7 @@ function normalizeMathDelimiters(content: string): string {
   );
 }
 
-// Allow custom URL protocols (wikilink:, provenance:) in addition to standard ones
+// Allow custom URL protocols (wikilink:, provenance:, vault:) in addition to standard ones
 function defaultUrlTransform(url: string): string {
   if (url.startsWith('wikilink:') || url.startsWith('provenance:')) {
     return url;

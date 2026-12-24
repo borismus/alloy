@@ -26,6 +26,7 @@ interface SidebarSearchControlProps {
   filtersOpen: boolean;
   filterActive: boolean;
   onToggleFilters: () => void;
+  onOpenFiles?: () => void;
 }
 
 /**
@@ -40,6 +41,7 @@ const SidebarSearchControl = forwardRef<HTMLInputElement, SidebarSearchControlPr
     filtersOpen,
     filterActive,
     onToggleFilters,
+    onOpenFiles,
   }, ref) {
     const textareaProps = useTextareaProps();
     const [value, setValue] = useState('');
@@ -79,6 +81,13 @@ const SidebarSearchControl = forwardRef<HTMLInputElement, SidebarSearchControlPr
             spellCheck={String(textareaProps.spellCheck)}
           />
         </div>
+        {onOpenFiles && (
+          <Button variant="quiet" size="icon" onPress={onOpenFiles} aria-label="Files">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+            </svg>
+          </Button>
+        )}
         <span className={`filter-toggle ${filtersOpen ? 'open' : ''} ${filterActive ? 'active' : ''}`}>
           <Button
             variant="quiet"
@@ -202,6 +211,8 @@ interface SidebarProps {
   onDeleteConversation: (id: string) => void;
   onDeleteTask: (id: string) => void;
   onDeleteNote: (filename: string) => void;
+  /** Open the Files view at the vault's root. */
+  onOpenFiles?: () => void;
   externalEditor: ExternalEditor;
   // Mobile props
   fullScreen?: boolean;
@@ -225,6 +236,7 @@ export const Sidebar = forwardRef<SidebarHandle, SidebarProps>(function Sidebar(
   onDeleteConversation,
   onDeleteTask,
   onDeleteNote,
+  onOpenFiles,
   externalEditor,
   fullScreen,
   onMobileBack,
@@ -539,6 +551,7 @@ export const Sidebar = forwardRef<SidebarHandle, SidebarProps>(function Sidebar(
         filtersOpen={filtersOpen}
         filterActive={activeFilter !== 'all'}
         onToggleFilters={() => setFiltersOpen(open => !open)}
+        onOpenFiles={onOpenFiles}
       />
 
       {/* Hidden until asked for, to give the list more room. The toggle turns
