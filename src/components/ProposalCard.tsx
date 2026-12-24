@@ -142,7 +142,8 @@ export function ThreadProposalCard({
   };
 
   const workspace = proposal.kind === 'workspace';
-  const noun = workspace ? 'Coding task' : 'Thread';
+  const noun = workspace ? 'VM thread' : 'Thread';
+  const lowerNoun = workspace ? 'VM thread' : 'thread';
   if (decision) {
     return (
       <div className="proposal decided" role="status">
@@ -152,13 +153,13 @@ export function ThreadProposalCard({
   }
 
   return (
-    <div className="proposal" role="group" aria-label={`Proposed ${noun.toLowerCase()}`}>
+    <div className="proposal" role="group" aria-label={`Proposed ${lowerNoun}`}>
       <div className="proposal-title">
-        Start {noun.toLowerCase()}{proposal.title ? ` “${proposal.title}”` : ''} on <code>{proposal.model}</code>?
+        Start {lowerNoun}{proposal.title ? ` “${proposal.title}”` : ''} on <code>{proposal.model}</code>?
       </div>
       <p className="proposal-note">
         {workspace
-          ? <>Approving runs a coding agent with this brief in a VM that sees only its own folder.{' '}
+          ? <>Approving runs Claude Code with this brief in a VM that sees only its own folder.{' '}
               {proposal.repo
                 ? <>It can push branches and open pull requests in <code>{proposal.repo}</code>.</>
                 : 'It has no access to GitHub.'}</>

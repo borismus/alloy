@@ -338,3 +338,24 @@ it('lists skills apart from notes under their own filter', () => {
   renderSidebar({ timelineItems: [ITEM, note, skill], activeFilter: 'notes' });
   expect(titles()).toEqual(['Skills to learn']);
 });
+
+it('badges a VM thread, and only a VM thread, as VM', () => {
+  const vmThread: TimelineItem = {
+    ...ITEM,
+    id: 'vm-thread',
+    title: 'Tiny hi doggie web app',
+    conversation: { ...ITEM.conversation!, id: 'vm-thread', model: 'claude-cli/opus', parentId: 'conversation-1', workspace: { agent: 'claude' } },
+  };
+  const thread: TimelineItem = {
+    ...ITEM,
+    id: 'thread',
+    title: 'Plain thread',
+    conversation: { ...ITEM.conversation!, id: 'thread', parentId: 'conversation-1' },
+  };
+  renderSidebar({ timelineItems: [vmThread, thread, ITEM] });
+
+  const row = (id: string) => document.querySelector(`[data-item-id="${id}"]`)!;
+  expect(row('vm-thread').textContent).toContain('VM');
+  expect(row('thread').textContent).not.toContain('VM');
+  expect(row('conversation-1').textContent).not.toContain('VM');
+});

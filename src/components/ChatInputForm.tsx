@@ -39,6 +39,8 @@ interface ChatInputFormProps {
   sonioxApiKey?: string;
   /** Conversation whose unsent text this composer keeps; null keeps none. */
   draftKey?: string | null;
+  /** The empty composer's hint, when not the usual one. */
+  placeholder?: string;
 }
 
 export interface ChatInputFormHandle {
@@ -62,6 +64,7 @@ export const ChatInputForm = React.memo(forwardRef<ChatInputFormHandle, ChatInpu
   onSetDefault,
   sonioxApiKey,
   draftKey = null,
+  placeholder = 'Send a message...',
 }, ref) => {
   const [input, setInput] = useState(() => getComposerDraft(draftKey));
 
@@ -416,7 +419,7 @@ export const ChatInputForm = React.memo(forwardRef<ChatInputFormHandle, ChatInpu
           }}
           onKeyDown={handleTextareaKeyDown}
           onPaste={handlePaste}
-          placeholder={isDictating ? 'Listening...' : 'Send a message...'}
+          placeholder={isDictating ? 'Listening...' : placeholder}
           disabled={isDictating}
           rows={1}
           {...textareaProps}

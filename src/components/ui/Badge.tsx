@@ -1,9 +1,10 @@
 import type { ReactNode } from 'react';
 import styles from './Badge.module.css';
 
-/** `local` is the solid green that marks a model running on-device; it is
- * filled rather than tinted so it stands out from the other tones. */
-export type BadgeTone = 'neutral' | 'accent' | 'success' | 'warning' | 'danger' | 'local';
+/** `local` is the solid green that marks a model running on-device, and `vm`
+ * the solid accent that marks a VM thread; they are filled rather than tinted
+ * so they stand out from the other tones. */
+export type BadgeTone = 'neutral' | 'accent' | 'success' | 'warning' | 'danger' | 'local' | 'vm';
 
 export interface BadgeProps {
   tone?: BadgeTone;

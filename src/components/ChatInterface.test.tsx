@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { ChatInterface } from './ChatInterface';
 import { StreamingProvider, useStreamingContext } from '../contexts/StreamingContext';
 import { MessageQueueProvider } from '../contexts/MessageQueueContext';
+import { FileOpenerContext } from '../contexts/FileOpenerContext';
 import type { Attachment, Conversation, Message } from '../types';
 
 const conversation: Conversation = {
@@ -460,5 +461,76 @@ describe('ChatInterface stopping with queued messages', () => {
     await finish();
     await waitFor(() => expect(onSendMessage).toHaveBeenCalledTimes(2));
     expect(onSendMessage.mock.calls[1][0]).toBe('now in French');
+  });
+});
+
+describe('ChatInterface threads', () => {
+  const brief = 'Make hello.html that says hi doggie.\n\n---\nStarted as a thread from [[conversations/2026-12-24-2331-71e2]].';
+  const reply = 'Done.\n\n**Files:** [hello.html](<vault:outputs/2026-12-23-2336-33a7-hi-doggie/hello.html>)';
+  const thread = (extra: Partial<Conversation>): Conversation => ({
+    ...withMessages(brief, reply),
+    parentId: '2026-12-24-2331-71e2',
+    ...extra,
+  });
+
+  function renderThread(shown: Conversation) {
+    const onNavigateToConversation = vi.fn();
+    const openFile = vi.fn();
+    render(
+      <FileOpenerContext.Provider value={openFile}>
+        <StreamingProvider>
+          <MessageQueueProvider>
+            <ChatInterface
+              conversation={shown}
+              onSendMessage={vi.fn(async () => {})}
+              onSaveAttachment={vi.fn()}
+              loadImageAsBase64={vi.fn(async () => ({ base64: '', mimeType: 'image/png' }))}
+              hasProvider
+              onModelChange={vi.fn()}
+              availableModels={[]}
+              onNavigateToConversation={onNavigateToConversation}
+              parentTitle="Hello world HTML app"
+            />
+          </MessageQueueProvider>
+        </StreamingProvider>
+      </FileOpenerContext.Provider>,
+    );
+    return { onNavigateToConversation, openFile };
+  }
+
+  it('marks a VM thread and shows its brief as such, with its files and its way back', () => {
+    const { onNavigateToConversation, openFile } = renderThread(
+      thread({ model: 'claude-cli/opus', workspace: { agent: 'claude', repo: 'someone/site' } }),
+    );
+
+    expect(screen.getByText('VM', { selector: '.item-header-subtitle *' })).toBeTruthy();
+    expect(screen.getByText('someone/site')).toBeTruthy();
+    const task = screen.getByRole('region', { name: 'Brief' });
+    expect(task.textContent).toContain('Make hello.html that says hi doggie.');
+    expect(task.textContent).not.toContain('Started as a thread from');
+    expect(document.querySelector('.message.user')).toBeNull();
+    expect(screen.getByPlaceholderText('Reply to the agent…')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('link', { name: 'Hello world HTML app' }));
+    expect(onNavigateToConversation).toHaveBeenCalledWith('2026-12-24-2331-71e2');
+    fireEvent.click(screen.getByRole('link', { name: 'Files from this thread' }));
+    expect(openFile).toHaveBeenCalledWith('outputs/2026-12-23-2336-33a7-hi-doggie');
+  });
+
+  it('gives an ordinary thread its way back and nothing else', () => {
+    const { onNavigateToConversation } = renderThread(thread({}));
+
+    fireEvent.click(screen.getByRole('link', { name: 'Hello world HTML app' }));
+    expect(onNavigateToConversation).toHaveBeenCalledWith('2026-12-24-2331-71e2');
+    expect(screen.queryByText('VM', { selector: '.item-header-subtitle *' })).toBeNull();
+    expect(screen.queryByRole('region', { name: 'Brief' })).toBeNull();
+    expect(document.querySelector('.message.user')).not.toBeNull();
+    expect(screen.queryByRole('link', { name: 'Files from this thread' })).toBeNull();
+    expect(screen.getByPlaceholderText('Send a message...')).toBeTruthy();
+  });
+
+  it('shows no thread line on a conversation of its own', () => {
+    renderThread(withMessages('hi', 'hello'));
+    expect(document.querySelector('.item-header-subtitle')).toBeNull();
   });
 });

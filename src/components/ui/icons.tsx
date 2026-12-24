@@ -41,3 +41,13 @@ export function SkillIcon() {
     </svg>
   );
 }
+
+/** Monitor with a prompt: a VM thread, an agent working in a VM of its own. */
+export function VmIcon() {
+  return (
+    <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <rect x="2.5" y="3.5" width="19" height="14" rx="2" />
+      <path d="M7 8.5l3 2.5-3 2.5M12.5 13.5h4M9 21h6" />
+    </svg>
+  );
+}

@@ -54,6 +54,12 @@
   border-color: var(--color-success-fill);
 }
 
+.vm {
+  color: var(--color-on-accent);
+  background: var(--color-accent-fill);
+  border-color: var(--color-accent-fill);
+}
+
 .badge svg {
   display: block;
   flex: none;

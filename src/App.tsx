@@ -261,6 +261,9 @@ function AppContent() {
   const currentConversation = selectedItem?.type === 'conversation'
     ? (draftConversation?.id === selectedItem.id ? draftConversation : conversations.find(c => c.id === selectedItem.id)) ?? null
     : null;
+  const parentTitle = currentConversation?.parentId
+    ? conversations.find(c => c.id === currentConversation.parentId)?.title
+    : undefined;
   const selectedTask = selectedItem?.type === 'task'
     ? tasks.find(t => t.id === selectedItem.id) ?? null
     : null;
@@ -1517,6 +1520,7 @@ function AppContent() {
                 ref={chatInterfaceRef}
                 conversation={currentConversation}
                 onSendMessage={handleSendMessageForChat}
+                parentTitle={parentTitle}
                 onSaveAttachment={handleSaveAttachment}
                 loadImageAsBase64={handleLoadImageAsBase64}
                 hasProvider={hasProvider}
@@ -1614,6 +1618,7 @@ function AppContent() {
             ref={chatInterfaceRef}
             conversation={currentConversation}
             onSendMessage={handleSendMessageForChat}
+            parentTitle={parentTitle}
             onSaveAttachment={handleSaveAttachment}
             loadImageAsBase64={handleLoadImageAsBase64}
             hasProvider={hasProvider}

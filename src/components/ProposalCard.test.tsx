@@ -186,7 +186,7 @@ it('says what a coding task may reach before it is approved', async () => {
   );
   expect(screen.getByText('Add haiku.md and open a draft PR')).toBeTruthy();
   expect(screen.getByText('someone/thing')).toBeTruthy();
-  expect(screen.getByRole('group', { name: 'Proposed coding task' })).toBeTruthy();
+  expect(screen.getByRole('group', { name: 'Proposed VM thread' })).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: 'Approve' }));
-  await screen.findByText('Coding task started.');
+  await screen.findByText('VM thread started.');
 });

@@ -2,6 +2,7 @@ import { useState, useRef, useEffect, useLayoutEffect, useImperativeHandle, forw
 import { ModelInfo, TimelineItem, TimelineFilter } from '../types';
 import { vaultService } from '../services/vault';
 import { revealItemInDir } from '@tauri-apps/plugin-opener';
+import { formatRelativeDate } from '../utils/relativeDate';
 import { openInEditor, type ExternalEditor } from '../utils/openInEditor';
 import { Menu } from '@tauri-apps/api/menu';
 import { useTaskContext } from '../contexts/TaskContext';
@@ -14,8 +15,9 @@ import { useTextareaProps } from '../utils/textareaProps';
 import { isLocalModel, modelDisplayName } from '../utils/models';
 import { useRunningTaskIds } from '../hooks/useRunningTaskIds';
 import { useProviderLocalities } from '../contexts/ProviderLocalityContext';
-import { AlloyDialog, Badge, Button, DialogActions, DialogBody, IconButton, LockIcon, NoteIcon, SearchField, SegmentedControl, SkillIcon, TaskIcon, TextField } from './ui';
+import { AlloyDialog, Badge, Button, DialogActions, DialogBody, IconButton, LockIcon, NoteIcon, SearchField, SegmentedControl, SkillIcon, TaskIcon, TextField, VmIcon } from './ui';
 import { isSkillFile } from '../utils/noteNames';
+import { isVmThread, VM_THREAD_HINT } from '../utils/vmThread';
 import { HeaderActions } from './HeaderActions';
 import { TitleSuggestions } from './TitleSuggestions';
 import './Sidebar.css';
@@ -404,27 +406,7 @@ export const Sidebar = forwardRef<SidebarHandle, SidebarProps>(function Sidebar(
     void openItemMenu(item);
   };
 
-  const formatDate = (timestamp: number) => {
-    const date = new Date(timestamp);
-    const now = new Date();
-    const diffMs = now.getTime() - date.getTime();
-    const diffMins = Math.floor(diffMs / 60000);
-    const diffHours = Math.floor(diffMins / 60);
-
-    if (date.toDateString() === now.toDateString()) {
-      if (diffMins < 1) return 'Just now';
-      if (diffMins < 60) return `${diffMins} min ago`;
-      return `${diffHours} hour${diffHours > 1 ? 's' : ''} ago`;
-    }
-
-    const yesterday = new Date(now);
-    yesterday.setDate(yesterday.getDate() - 1);
-    if (date.toDateString() === yesterday.toDateString()) {
-      return 'Yesterday';
-    }
-
-    return date.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
-  };
+  const formatDate = (timestamp: number) => formatRelativeDate(timestamp);
 
   const getModelDisplayName = (modelString: string) => modelDisplayName(modelString, availableModels);
 
@@ -510,6 +492,7 @@ export const Sidebar = forwardRef<SidebarHandle, SidebarProps>(function Sidebar(
   const getTypeBadge = (item: TimelineItem) => {
     switch (item.type) {
       case 'conversation':
+        if (isVmThread(item.conversation)) return <Badge tone="vm" icon={<VmIcon />} title={VM_THREAD_HINT}>VM</Badge>;
         return isLocalConversation(item)
           ? <Badge icon={<LockIcon />} title="Uses a local model">Local</Badge>
           : null;

@@ -1,0 +1,27 @@
+id: 2024-01-19-0910-hh07
+title: Trip counter
+model: claude-cli/sonnet
+created: 2024-01-19T09:10:00.000Z
+updated: 2024-01-19T09:20:00.000Z
+parentId: 2024-01-19-0900-gg06
+threadStatus: done
+threadHost: smoke
+workspace:
+  agent: claude
+  repo: someone/trip
+messages:
+- id: msg-hh07-u
+  role: user
+  timestamp: 2024-01-19T09:10:00.000Z
+  content: |-
+    Build a page with a counter that keeps its count between visits.
+
+    ---
+    Started as a thread from [[conversations/2024-01-19-0900-gg06]].
+- id: msg-hh07-a
+  role: assistant
+  timestamp: 2024-01-19T09:20:00.000Z
+  content: |-
+    Built it.
+
+    **Files:** [index.html](<vault:outputs/demo-task/index.html>)

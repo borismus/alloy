@@ -814,5 +814,42 @@ test('a coding task page runs locked down in Files and keeps its data in the vau
   await page.getByRole('button', { name: /demo-task/ }).click();
   await page.getByRole('button', { name: /index\.html/ }).click();
   await expect(frame.locator('#count')).toHaveText('count 1');
+
+  // In a browser tab of its own, it's just as locked down, with what it saved.
+  const [tab] = await Promise.all([
+    page.context().waitForEvent('page'), // noopener: not this page's popup
+    page.getByRole('button', { name: 'Open in browser' }).click(),
+  ]);
+  await expect(tab.locator('#count')).toHaveText('count 1');
+  await expect(tab.locator('#api')).toHaveText('api blocked');
+  await tab.locator('#mark').click();
+  await expect(tab.locator('#count')).toHaveText('saved 2');
+  await tab.close();
   await unlink(stored).catch(() => {});
+});
+
+test('a VM thread is marked as one, shows its brief, and leads to its files and its parent', async ({ page }) => {
+  const row = page.locator('.timeline-item', { hasText: 'Trip counter' });
+  await expect(row.getByText('VM', { exact: true })).toBeVisible();
+  await expect(page.locator('.timeline-item', { hasText: 'Trip planning' }).getByText('VM', { exact: true })).toHaveCount(0);
+
+  await row.click();
+  const header = page.locator('.item-header');
+  await expect(header.getByText('VM', { exact: true })).toBeVisible();
+  await expect(page.getByRole('region', { name: 'Brief' })).toContainText('a counter that keeps its count');
+  await expect(page.getByRole('region', { name: 'Brief' })).not.toContainText('Started as a thread from');
+  await expect(page.getByPlaceholder('Reply to the agent…')).toBeVisible();
+  // The header's thread line stays inside it, on a phone too.
+  const viewport = page.viewportSize()!;
+  const subtitle = await header.locator('.item-header-subtitle').boundingBox();
+  expect(subtitle!.x + subtitle!.width).toBeLessThanOrEqual(viewport.width);
+
+  await header.getByRole('link', { name: 'Trip planning' }).click();
+  await expect(page.locator('.item-header h2')).toHaveText('Trip planning');
+
+  // Back to the thread: from the sidebar on desktop, through the list on a phone.
+  if (!(await row.isVisible())) await page.locator('.item-header').getByRole('button', { name: 'Go back' }).click();
+  await row.click();
+  await page.locator('.item-header').getByRole('link', { name: 'Files from this thread' }).click();
+  await expect(page.getByRole('button', { name: /index\.html/ })).toBeVisible();
 });

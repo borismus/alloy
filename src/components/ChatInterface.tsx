@@ -18,7 +18,9 @@ import { ThreadCostChip } from './ThreadCostChip';
 import { MarkdownContent } from './MarkdownContent';
 import { ChatInputForm, ChatInputFormHandle } from './ChatInputForm';
 import { QueuedMessagesList } from './QueuedMessagesList';
-import { Button, CopyButton } from './ui';
+import { Badge, Button, CopyButton, VmIcon } from './ui';
+import { useFileOpener } from '../contexts/FileOpenerContext';
+import { agentModels, briefText, isVmThread, outputsFolder, VM_THREAD_HINT } from '../utils/vmThread';
 import './ChatInterface.css';
 
 interface UserMessageProps {
@@ -57,6 +59,41 @@ const UserMessage = React.memo(({ message, getImageUrl, onNavigateToNote, onNavi
         />
       </div>
     </div>
+  );
+});
+
+/** A VM thread's brief: the work its parent conversation handed it, not
+ * something the user typed. Long briefs start clipped to a few lines. */
+const TaskBrief = React.memo(({ content, onNavigateToNote, onNavigateToConversation }: {
+  content: string;
+  onNavigateToNote?: (noteFilename: string) => void;
+  onNavigateToConversation?: (conversationId: string, messageId?: string) => void;
+}) => {
+  const [expanded, setExpanded] = useState(false);
+  const [clipped, setClipped] = useState(false);
+  const bodyRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const body = bodyRef.current;
+    if (body && !expanded) setClipped(body.scrollHeight > body.clientHeight + 1);
+  }, [content, expanded]);
+  return (
+    <section className="task-brief" aria-label="Brief">
+      <div className="task-brief-label">Brief</div>
+      <div ref={bodyRef} className={`task-brief-body${expanded ? ' expanded' : clipped ? ' clipped' : ''}`}>
+        <MarkdownContent
+          content={briefText(content)}
+          onNavigateToNote={onNavigateToNote}
+          onNavigateToConversation={onNavigateToConversation}
+        />
+      </div>
+      {(clipped || expanded) && (
+        <div className="task-brief-toggle">
+          <Button variant="quiet" size="small" onPress={() => setExpanded(e => !e)} aria-expanded={expanded}>
+            {expanded ? 'Show less' : 'Show more'}
+          </Button>
+        </div>
+      )}
+    </section>
   );
 });
 
@@ -133,6 +170,8 @@ interface ChatInterfaceProps {
    *  it, leaving a restored thread on mobile means a trip back to the list. */
   onBack?: () => void;
   canGoBack?: boolean;
+  /** The title of the conversation that started this one, when it's a thread. */
+  parentTitle?: string;
 }
 
 export interface ChatInterfaceHandle {
@@ -175,6 +214,7 @@ export const ChatInterface = forwardRef<ChatInterfaceHandle, ChatInterfaceProps>
   onMobileBack,
   onBack,
   canGoBack = false,
+  parentTitle,
 }, ref) => {
   // On mobile, use mobile-specific back if provided, otherwise use onBack prop
   const handleBack = onMobileBack || onBack;
@@ -245,6 +285,50 @@ export const ChatInterface = forwardRef<ChatInterfaceHandle, ChatInterfaceProps>
 
   const assistantName = conversation ? getAssistantName(conversation.model) : 'Assistant';
 
+  // A VM thread continues only on its agent's models, and hands files back in
+  // a vault folder of its own.
+  const vm = isVmThread(conversation);
+  const pickerModels = useMemo(
+    () => (vm && conversation ? agentModels(conversation.model, availableModels) : availableModels),
+    [vm, conversation?.model, availableModels],
+  );
+  const filesFolder = useMemo(
+    () => (vm && conversation ? outputsFolder(conversation.messages) : undefined),
+    [vm, conversation?.messages],
+  );
+  const openFile = useFileOpener();
+
+  // Under the title, so it stays in view: what kind of thread this is, the
+  // way back to the conversation that started it, and a VM thread's files.
+  const parentId = conversation?.parentId;
+  const threadSubtitle = conversation && (vm || parentId) ? (
+    <span className="thread-subtitle">
+      {vm && <Badge tone="vm" icon={<VmIcon />} title={VM_THREAD_HINT}>VM</Badge>}
+      {parentId && onNavigateToConversation && (
+        <span className="thread-subtitle-part">
+          {vm ? 'from ' : 'Thread from '}
+          <a
+            href="#"
+            className="thread-link"
+            onClick={e => { e.preventDefault(); onNavigateToConversation(parentId); }}
+          >
+            {parentTitle || 'its conversation'}
+          </a>
+        </span>
+      )}
+      {filesFolder && openFile && (
+        <a
+          href="#"
+          className="thread-link"
+          aria-label="Files from this thread"
+          onClick={e => { e.preventDefault(); openFile(filesFolder); }}
+        >
+          Files
+        </a>
+      )}
+    </span>
+  ) : undefined;
+
   // Compute total cost across all messages in the conversation
   const totalCost = useMemo(() => {
     if (!conversation) return undefined;
@@ -288,6 +372,18 @@ export const ChatInterface = forwardRef<ChatInterfaceHandle, ChatInterfaceProps>
 
       if (message.role === 'compacted') {
         return <CompactedMessage key={`${conversation.id}-${index}`} message={message} />;
+      }
+
+      if (message.role === 'user' && index === 0 && isVmThread(conversation)) {
+        return (
+          <div key={`${conversation.id}-${index}`} data-message-id={message.id}>
+            <TaskBrief
+              content={message.content}
+              onNavigateToNote={onNavigateToNote}
+              onNavigateToConversation={onNavigateToConversation}
+            />
+          </div>
+        );
       }
 
       if (message.role === 'user') {
@@ -686,6 +782,7 @@ export const ChatInterface = forwardRef<ChatInterfaceHandle, ChatInterfaceProps>
     >
       <ItemHeader
         title={conversation?.title || 'New conversation'}
+        subtitle={threadSubtitle}
         onBack={handleBack}
         canGoBack={showBackButton}
       >
@@ -717,6 +814,12 @@ export const ChatInterface = forwardRef<ChatInterfaceHandle, ChatInterfaceProps>
             <span className="model-provider">{providerLabel(undefined, conversation.model)}</span>
             <span className="model-separator">·</span>
             <span className="model-name" title={conversation.model}>{modelDisplayName(conversation.model, availableModels)}</span>
+            {conversation.workspace?.repo && (
+              <>
+                <span className="model-separator">·</span>
+                <span className="model-repo">{conversation.workspace.repo}</span>
+              </>
+            )}
             {totalCost !== undefined && (
               <>
                 <span className="model-separator">·</span>
@@ -806,7 +909,8 @@ export const ChatInterface = forwardRef<ChatInterfaceHandle, ChatInterfaceProps>
         isStreaming={isStreaming}
         model={conversation?.model || ''}
         onModelChange={onModelChange}
-        availableModels={availableModels}
+        availableModels={pickerModels}
+        placeholder={vm ? 'Reply to the agent…' : undefined}
         favoriteModels={favoriteModels}
         defaultModel={defaultModel}
         onToggleFavorite={onToggleFavorite}
