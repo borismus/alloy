@@ -511,160 +511,17 @@ impl Provider for CliClaudeProvider {
             let _ = stdin.shutdown().await;
         }
 
-        // Drain stderr concurrently so a chatty child can't deadlock on a full
-        // pipe; collected at the end and surfaced only if the run fails.
-        let stderr_handle = child.stderr.take().map(|mut stderr| {
-            tokio::spawn(async move {
-                let mut buf = String::new();
-                let _ = stderr.read_to_string(&mut buf).await;
-                buf
-            })
-        });
-
-        let stdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| anyhow::anyhow!("claude CLI produced no stdout"))?;
-        let mut lines = BufReader::new(stdout).lines();
-
-        let mut content = String::new();
-        let mut result_text: Option<String> = None;
-        let mut stop_reason = "end_turn".to_string();
-        let mut input_tokens: u32 = 0;
-        let mut output_tokens: u32 = 0;
-        let mut result_failure = None;
-        // Assistant message snapshots repeat already-seen tool_use blocks; only
-        // surface each tool call once.
-        let mut seen_tool_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
-
-        let mut cancel = req.cancel;
-        if *cancel.borrow() {
-            super::kill_tree(&mut child);
-        }
-
-        loop {
-            tokio::select! {
-                line = lines.next_line() => {
-                    match line {
-                        Ok(Some(line)) => {
-                            if line.trim().is_empty() { continue; }
-                            let Ok(v): Result<Value, _> = serde_json::from_str(&line) else { continue };
-                            match v.get("type").and_then(Value::as_str) {
-                                Some("stream_event") => {
-                                    if let Some(thinking) = partial_thinking_delta(&v) {
-                                        let _ = req.delta_tx.send(ProviderStreamEvent::Thinking(thinking.to_string()));
-                                    }
-                                    if let Some(text) = partial_text_delta(&v) {
-                                        content.push_str(text);
-                                        let _ = req.delta_tx.send(ProviderStreamEvent::Content(text.to_string()));
-                                    }
-                                }
-                                // Claude Code runs its tool loop internally; surface
-                                // its tool calls/results as Alloy pills via the sink.
-                                Some("assistant") => {
-                                    for call in extract_tool_uses(&v) {
-                                        if seen_tool_ids.insert(call.id.clone()) {
-                                            req.tool_sink.on_tool_use(&call);
-                                        }
-                                    }
-                                }
-                                Some("user") => {
-                                    for result in extract_tool_results(&v) {
-                                        req.tool_sink.on_tool_result(&result);
-                                    }
-                                }
-                                Some("result") => {
-                                    if let Some(failure) = result_error(&v) {
-                                        result_failure = Some(failure);
-                                    } else if let Some(t) = v.get("result").and_then(Value::as_str) {
-                                        result_text = Some(t.to_string());
-                                    }
-                                    if let Some(sr) = v.get("stop_reason").and_then(Value::as_str) {
-                                        if !sr.is_empty() { stop_reason = sr.to_string(); }
-                                    }
-                                    if let Some(u) = v.get("usage") {
-                                        input_tokens = u.get("input_tokens").and_then(Value::as_u64).unwrap_or(0) as u32
-                                            + u.get("cache_creation_input_tokens").and_then(Value::as_u64).unwrap_or(0) as u32
-                                            + u.get("cache_read_input_tokens").and_then(Value::as_u64).unwrap_or(0) as u32;
-                                        output_tokens = u.get("output_tokens").and_then(Value::as_u64).unwrap_or(0) as u32;
-                                    }
-                                }
-                                _ => {}
-                            }
-                        }
-                        Ok(None) => break,
-                        Err(e) => { tracing::warn!("claude CLI stdout read error: {}", e); break; }
-                    }
-                }
-                _ = cancel.changed() => {
-                    if *cancel.borrow() {
-                        super::kill_tree(&mut child);
-                        break;
-                    }
-                }
-            }
-        }
-
-        let status = child.wait().await.ok();
-        let cancelled = *cancel.borrow();
-
-        if let Some(error) = result_failure {
-            if error.is::<ClaudeLoginRejected>() {
+        let turn = read_turn(&mut child, &req.delta_tx, req.tool_sink.as_ref(), req.cancel).await;
+        match &turn {
+            Err(error) if error.is::<ClaudeLoginRejected>() => {
                 self.login_rejected.store(true, std::sync::atomic::Ordering::Relaxed);
             }
-            return Err(error);
-        }
-
-        // Final content: prefer the authoritative `result` text; if we never
-        // streamed it (no partials), emit it now so the UI isn't left empty.
-        if content.is_empty() {
-            if let Some(t) = &result_text {
-                if !t.is_empty() {
-                    content = t.clone();
-                    let _ = req.delta_tx.send(ProviderStreamEvent::Content(t.clone()));
-                }
+            Ok(turn) if turn.answered => {
+                self.login_rejected.store(false, std::sync::atomic::Ordering::Relaxed);
             }
+            _ => {}
         }
-
-        if !cancelled && content.is_empty() {
-            let failed = status.map(|s| !s.success()).unwrap_or(true);
-            if failed {
-                let stderr_buf = match stderr_handle {
-                    Some(h) => h.await.unwrap_or_default(),
-                    None => String::new(),
-                };
-                let stderr = stderr_buf.trim();
-                let hint = if stderr.is_empty() {
-                    "no output (is `claude` logged in to a Claude subscription? run `claude` once to log in, or set oauth_token)".to_string()
-                } else {
-                    stderr.to_string()
-                };
-                anyhow::bail!("claude CLI produced no response: {}", hint);
-            }
-        }
-
-        let usage = if input_tokens > 0 || output_tokens > 0 {
-            Some(Usage {
-                input_tokens,
-                output_tokens,
-                response_id: None,
-                cost: None, // subscription billing — no per-token cost shown
-                duration_ms: None,
-                connection_retries: 0,
-            })
-        } else {
-            None
-        };
-
-        if !cancelled && result_text.is_some() {
-            self.login_rejected.store(false, std::sync::atomic::Ordering::Relaxed);
-        }
-        Ok(StreamResult {
-            content,
-            usage,
-            stop_reason,
-            tool_calls: Vec::new(),
-        })
+        Ok(turn?.result)
     }
 
     fn needs_login(&self) -> bool {
@@ -714,6 +571,183 @@ impl Provider for CliClaudeProvider {
         Some(MAX_PDF_BYTES)
     }
 }
+
+/// What one `claude -p` run produced.
+pub(crate) struct Turn {
+    pub result: StreamResult,
+    /// Claude Code's session id, from its first event: `--resume` continues it.
+    pub session_id: Option<String>,
+    /// The run ended with an answer: it wasn't stopped and didn't fail.
+    pub answered: bool,
+}
+
+/// Read a running `claude -p --output-format stream-json` to its end: stream
+/// its text and thinking, surface its tool calls, and stop it on cancel. Used
+/// for chat (this provider) and for workspace turns, where the same CLI runs
+/// inside a VM (`crate::workspace`).
+pub(crate) async fn read_turn(
+    child: &mut tokio::process::Child,
+    delta_tx: &tokio::sync::mpsc::UnboundedSender<ProviderStreamEvent>,
+    tool_sink: &dyn super::ToolEventSink,
+    mut cancel: tokio::sync::watch::Receiver<bool>,
+) -> anyhow::Result<Turn> {
+    // Drain stderr concurrently so a chatty child can't deadlock on a full
+    // pipe; collected at the end and surfaced only if the run fails.
+    let stderr_handle = child.stderr.take().map(|mut stderr| {
+        tokio::spawn(async move {
+            let mut buf = String::new();
+            let _ = stderr.read_to_string(&mut buf).await;
+            buf
+        })
+    });
+
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| anyhow::anyhow!("claude CLI produced no stdout"))?;
+    let mut lines = BufReader::new(stdout).lines();
+
+    let mut content = String::new();
+    let mut result_text: Option<String> = None;
+    let mut stop_reason = "end_turn".to_string();
+    let mut input_tokens: u32 = 0;
+    let mut output_tokens: u32 = 0;
+    let mut result_failure = None;
+    // Assistant message snapshots repeat already-seen tool_use blocks; only
+    // surface each tool call once.
+    let mut seen_tool_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut session_id: Option<String> = None;
+
+    if *cancel.borrow() {
+        super::kill_tree(child);
+    }
+
+    loop {
+        tokio::select! {
+            line = lines.next_line() => {
+                match line {
+                    Ok(Some(line)) => {
+                        if line.trim().is_empty() { continue; }
+                        let Ok(v): Result<Value, _> = serde_json::from_str(&line) else { continue };
+                        if session_id.is_none() {
+                            session_id = v.get("session_id").and_then(Value::as_str).map(str::to_string);
+                        }
+                        match v.get("type").and_then(Value::as_str) {
+                            Some("stream_event") => {
+                                if let Some(thinking) = partial_thinking_delta(&v) {
+                                    let _ = delta_tx.send(ProviderStreamEvent::Thinking(thinking.to_string()));
+                                }
+                                if let Some(text) = partial_text_delta(&v) {
+                                    content.push_str(text);
+                                    let _ = delta_tx.send(ProviderStreamEvent::Content(text.to_string()));
+                                }
+                            }
+                            // Claude Code runs its tool loop internally; surface
+                            // its tool calls/results as Alloy pills via the sink.
+                            Some("assistant") => {
+                                for call in extract_tool_uses(&v) {
+                                    if seen_tool_ids.insert(call.id.clone()) {
+                                        tool_sink.on_tool_use(&call);
+                                    }
+                                }
+                            }
+                            Some("user") => {
+                                for result in extract_tool_results(&v) {
+                                    tool_sink.on_tool_result(&result);
+                                }
+                            }
+                            Some("result") => {
+                                if let Some(failure) = result_error(&v) {
+                                    result_failure = Some(failure);
+                                } else if let Some(t) = v.get("result").and_then(Value::as_str) {
+                                    result_text = Some(t.to_string());
+                                }
+                                if let Some(sr) = v.get("stop_reason").and_then(Value::as_str) {
+                                    if !sr.is_empty() { stop_reason = sr.to_string(); }
+                                }
+                                if let Some(u) = v.get("usage") {
+                                    input_tokens = u.get("input_tokens").and_then(Value::as_u64).unwrap_or(0) as u32
+                                        + u.get("cache_creation_input_tokens").and_then(Value::as_u64).unwrap_or(0) as u32
+                                        + u.get("cache_read_input_tokens").and_then(Value::as_u64).unwrap_or(0) as u32;
+                                    output_tokens = u.get("output_tokens").and_then(Value::as_u64).unwrap_or(0) as u32;
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    Ok(None) => break,
+                    Err(e) => { tracing::warn!("claude CLI stdout read error: {}", e); break; }
+                }
+            }
+            _ = cancel.changed() => {
+                if *cancel.borrow() {
+                    super::kill_tree(child);
+                    break;
+                }
+            }
+        }
+    }
+
+    let status = child.wait().await.ok();
+    let cancelled = *cancel.borrow();
+
+    if let Some(error) = result_failure {
+        return Err(error);
+    }
+
+    // Final content: prefer the authoritative `result` text; if we never
+    // streamed it (no partials), emit it now so the UI isn't left empty.
+    if content.is_empty() {
+        if let Some(t) = &result_text {
+            if !t.is_empty() {
+                content = t.clone();
+                let _ = delta_tx.send(ProviderStreamEvent::Content(t.clone()));
+            }
+        }
+    }
+
+    if !cancelled && content.is_empty() {
+        let failed = status.map(|s| !s.success()).unwrap_or(true);
+        if failed {
+            let stderr_buf = match stderr_handle {
+                Some(h) => h.await.unwrap_or_default(),
+                None => String::new(),
+            };
+            let stderr = stderr_buf.trim();
+            let hint = if stderr.is_empty() {
+                "no output (is `claude` logged in to a Claude subscription? run `claude` once to log in, or set oauth_token)".to_string()
+            } else {
+                stderr.to_string()
+            };
+            anyhow::bail!("claude CLI produced no response: {}", hint);
+        }
+    }
+
+    let usage = if input_tokens > 0 || output_tokens > 0 {
+        Some(Usage {
+            input_tokens,
+            output_tokens,
+            response_id: None,
+            cost: None, // subscription billing — no per-token cost shown
+            duration_ms: None,
+            connection_retries: 0,
+        })
+    } else {
+        None
+    };
+
+    Ok(Turn {
+        result: StreamResult {
+            content,
+            usage,
+            stop_reason,
+            tool_calls: Vec::new(),
+        },
+        session_id,
+        answered: !cancelled && result_text.is_some(),
+    })
+}
+
 
 /// The Claude CLI silently drops a large PDF: the turn succeeds and the model
 /// answers as if nothing was attached (no error, nothing on stderr; the request
@@ -816,6 +850,15 @@ fn flatten_conversation(messages: &[ChatMessage]) -> (Option<String>, String, Ve
     };
 
     (system, text, latest_attachments)
+}
+
+/// The `content` of one stream-json user message carrying `messages` (no
+/// system message): their text, flattened as for a chat turn, and the latest
+/// attachments. Used by workspace turns (`crate::workspace`).
+pub(crate) fn message_content(messages: &[ChatMessage]) -> Value {
+    let (_, text, attachments) = flatten_conversation(messages);
+    let attachments = deliverable_attachments(messages, attachments).unwrap_or_default();
+    user_message_content(&text, &attachments)
 }
 
 /// Build the `content` array for a stream-json user message: a text block plus

@@ -96,6 +96,8 @@ pub struct ThreadSpec {
     /// The brief may carry local-only material; mark the thread private. The
     /// parent's own mark is checked as well.
     pub private: bool,
+    /// Run it as a workspace, in a VM (`crate::workspace`).
+    pub workspace: Option<crate::workspace::WorkspaceHeader>,
 }
 
 /// A thread that has started.
@@ -215,6 +217,7 @@ impl ThreadRuntime {
                 private,
                 message_id: &message_id,
                 content: &content,
+                workspace: spec.workspace.as_ref(),
             },
         )
         .await
@@ -268,10 +271,15 @@ impl ThreadRuntime {
             parent_id: spec.parent_id,
             path: path.clone(),
         };
+        // A workspace's turn ends itself at its own limit.
+        let timeout = match spec.workspace {
+            Some(_) => self.timeout.max(crate::workspace::THREAD_TIMEOUT),
+            None => self.timeout,
+        };
         self.unsettled.fetch_add(1, Ordering::SeqCst);
         let runtime = self.clone();
         tokio::spawn(async move {
-            let outcome = runtime.supervise(&session).await;
+            let outcome = runtime.supervise(&session, timeout).await;
             runtime.finish(&child, outcome).await;
             runtime.unsettled.fetch_sub(1, Ordering::SeqCst);
         });
@@ -279,14 +287,14 @@ impl ThreadRuntime {
     }
 
     /// Wait for the thread's turn to end, stopping it at the timeout.
-    async fn supervise(&self, session: &Session) -> Outcome {
-        match tokio::time::timeout(self.timeout, turn_end(session)).await {
+    async fn supervise(&self, session: &Session, timeout: Duration) -> Outcome {
+        match tokio::time::timeout(timeout, turn_end(session)).await {
             Ok(outcome) => outcome,
             Err(_) => {
                 let _ = session.cancel.send(true);
                 // Let the turn record what it had before the thread is marked.
                 let _ = tokio::time::timeout(STOP_GRACE, turn_end(session)).await;
-                Outcome::CutShort(format!("Timed out after {} minutes.", self.timeout.as_secs() / 60))
+                Outcome::CutShort(format!("Timed out after {} minutes.", timeout.as_secs() / 60))
             }
         }
     }
@@ -388,6 +396,9 @@ impl ThreadRuntime {
             };
             if status == "running" {
                 tracing::warn!("thread {} was interrupted; marking it failed", child.id);
+                if header.workspace.is_some() {
+                    crate::workspace::stop(&self.live.snapshot().tools.sandbox, &child.id).await;
+                }
                 self.finish(
                     &child,
                     Outcome::CutShort("Interrupted: Alloy stopped while this thread was running.".into()),
@@ -412,6 +423,8 @@ pub fn spawn_recovery(runtime: Arc<ThreadRuntime>) {
         if let Err(e) = runtime.recover_interrupted().await {
             tracing::warn!("interrupted-thread recovery failed: {e}");
         }
+        let snapshot = runtime.live.snapshot();
+        crate::workspace::sweep(&snapshot.config, &snapshot.tools.sandbox).await;
     });
 }
 
@@ -470,12 +483,17 @@ fn completed(session: &Session, content: String) -> Outcome {
 fn notice(path: &str, outcome: &Outcome) -> String {
     match outcome {
         Outcome::Done(content) => {
-            let content = content.trim();
+            // A coding task's files line goes along whole, after the summary.
+            let separator = format!("\n\n{}", crate::workspace::FILES_PREFIX);
+            let (content, files) = match content.trim().rsplit_once(&separator) {
+                Some((body, files)) => (body.trim(), format!("{separator}{files}")),
+                None => (content.trim(), String::new()),
+            };
             let mut summary: String = content.chars().take(SUMMARY_CHARS).collect();
             if summary.len() < content.len() {
                 summary = format!("{}…", summary.trim_end());
             }
-            format!("**Thread finished:** [[{path}]]\n\n{summary}")
+            format!("**Thread finished:** [[{path}]]\n\n{summary}{files}")
         }
         Outcome::Errored(reason) | Outcome::CutShort(reason) => {
             format!("**Thread failed:** [[{path}]]\n\n{reason}")
@@ -533,7 +551,7 @@ fn system_prompt(
 }
 
 #[derive(Deserialize)]
-struct Header {
+pub(crate) struct Header {
     id: String,
     #[serde(rename = "parentId")]
     parent_id: Option<String>,
@@ -543,10 +561,11 @@ struct Header {
     thread_host: Option<String>,
     #[serde(rename = "threadReported")]
     thread_reported: Option<bool>,
+    pub workspace: Option<crate::workspace::WorkspaceHeader>,
 }
 
 /// A conversation's metadata, from the block before `messages:`.
-fn read_header(file: &std::path::Path) -> Option<Header> {
+pub(crate) fn read_header(file: &std::path::Path) -> Option<Header> {
     use std::io::Read;
     let mut buf = vec![0u8; 4096];
     let n = std::fs::File::open(file).ok()?.read(&mut buf).ok()?;
@@ -599,6 +618,13 @@ pub async fn chat_tools(registry: &ToolRegistry, parent_model: &str) -> Vec<crat
     if let Some(spawn) = tools.iter_mut().find(|t| t.name == "spawn_thread") {
         if let Some(model) = spawn.input_schema.properties.get_mut("model") {
             model.description = model_choices(&registry.config, parent_model, &allowed);
+        }
+    }
+    if crate::workspace::can_run(registry).await.is_err() {
+        tools.retain(|t| t.name != "delegate_coding");
+    } else if let Some(spawn) = tools.iter_mut().find(|t| t.name == "delegate_coding") {
+        if let Some(model) = spawn.input_schema.properties.get_mut("model") {
+            model.description = crate::workspace::model_choices(registry, parent_model).await;
         }
     }
     tools
@@ -664,6 +690,7 @@ pub async fn execute_tool(
             model: model.clone(),
             cloud_trust_only: !parent_is_local,
             private: ctx.read_private_this_turn(),
+            workspace: None,
         })
         .await?;
     Ok(format!(
@@ -1126,8 +1153,10 @@ mod tests {
         assert!(choices.contains("`cloud/favorite` (cloud)"), "{choices}");
         assert_eq!(choices.matches("`mlx/q`").count(), 2, "once in the list, once as the default to omit: {choices}");
         assert!(!choices.contains("expensive"), "{choices}");
-        // Everything else is the ordinary catalog.
-        assert_eq!(tools.len(), crate::types::builtin_tools().len());
+        // Everything else is the ordinary catalog, but delegate_coding, which
+        // this vault hasn't set up.
+        assert_eq!(tools.len(), crate::types::builtin_tools().len() - 1);
+        assert!(!tools.iter().any(|t| t.name == "delegate_coding"));
     }
 
     /// The cloud model was approved to see the brief, not the title of the
@@ -1142,6 +1171,7 @@ mod tests {
             model: model.into(),
             cloud_trust_only: true,
             private: false,
+            workspace: None,
         };
         let cloud = h.runtime.spawn(spec("cloud/favorite")).await.unwrap();
         h.settle().await;

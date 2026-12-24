@@ -157,7 +157,7 @@ pub(crate) async fn tools_for_stream(
         Some(caller) => crate::threads::chat_tools(registry, &caller.parent_model).await,
         None => {
             let mut tools = crate::types::builtin_tools();
-            tools.retain(|tool| tool.name != "spawn_thread");
+            tools.retain(|tool| tool.name != "spawn_thread" && tool.name != "delegate_coding");
             tools
         }
     }
@@ -430,6 +430,20 @@ async fn run_stream(
         }
     };
     let upstream_model = upstream_model.to_string();
+    // A workspace's turns run in its VM, never on this machine.
+    let provider = if params.skip_persist {
+        provider
+    } else {
+        match crate::workspace::provider_for(&vault, &tools, &params.conversation_id, &params.model).await {
+            Ok(Some(workspace)) => workspace,
+            Ok(None) => provider,
+            Err(msg) => {
+                let persisted = persist_conversation_error(&session, &vault, &params, &msg, None).await;
+                mark_error(&session, msg, persisted, None);
+                return;
+            }
+        }
+    };
 
     let (delta_tx, mut delta_rx) = mpsc::unbounded_channel::<ProviderStreamEvent>();
 

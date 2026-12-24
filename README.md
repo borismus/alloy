@@ -94,6 +94,7 @@ best-effort.
 | `web_search` | Search the web through Serper |
 | `use_skill` | Load another skill on-demand |
 | `spawn_thread` | Start a background thread: a new conversation that works on a task and reports back |
+| `delegate_coding` | Hand a coding task to Claude Code in a VM of its own, which can open a draft pull request |
 
 ### Threads
 
@@ -106,6 +107,61 @@ finishes or fails, a short summary and its link are posted in the chat, which
 doesn't start a reply. Up to three threads run at once, each for at most 30
 minutes. Stop in the thread ends it, along with anything its CLI started. A
 thread still running when Alloy quits is marked failed at the next start.
+
+### Coding tasks
+
+With `delegate_coding`, a model can hand a coding task to Claude Code, which
+works in the background in a Linux VM of its own. It starts at once from a
+chat on a cloud model; from a local model, whose chat may hold private
+material, you approve the brief first. The VM sees only the task's own folders: its workbench and
+session, kept outside your vault, and `outputs/<task>/` in your vault, where it
+puts its results. It can't reach your home folder, the rest of your vault,
+your checkouts, or your credentials, and any symbolic link it leaves in its
+results is deleted after each turn. It gets the brief and your memory note.
+Given a GitHub repository, the agent clones it, works on a branch and opens a
+draft pull request. The summary and links are posted back in the chat, with a
+chip for each file it made.
+
+The **Files** button in the sidebar browses the vault (except `config.yaml`).
+Web pages a task made run there in a sandboxed frame that can't reach Alloy:
+Alloy refuses every request from a page without an origin of its own. What a
+page keeps in `localStorage` is saved beside it as `.<page>.storage.json`. Reply in the task's
+conversation to continue: the same agent session resumes. Each turn runs at
+most 55 minutes in a VM made fresh from the image (which includes a headless
+Chromium for checking pages) and deleted afterwards. A task's workbench and
+session are removed 30 days after its last turn; its results stay.
+
+The tool is offered on a machine that can run the VM and has a Claude token
+(macOS 26 on Apple silicon):
+
+1. Install Apple's [`container`](https://github.com/apple/container) and run
+   `container system start`. The first task builds the VM image, which takes
+   about a minute.
+2. Run `claude setup-token` and set `oauthToken` on your Claude provider: it is
+   the one login the VM gets.
+
+For pull requests, create a GitHub App with read and write access to Contents
+and Pull requests (and read-only Actions, Checks and Issues), install it on
+the repositories tasks may use, and save its private key outside your vault.
+On each of those repositories, add a ruleset on the default branch that
+requires a pull request with an approval, blocks force pushes and restricts
+deletions; Alloy refuses to push to a repository without one, and the App
+isn't an admin, so it can't get past it. Then add it to `config.yaml`
+(`root`, where task folders go, is optional):
+
+```yaml
+workspaces:
+  githubApp:
+    appId: 1234567
+    privateKeyPath: ~/.config/alloy/github-app.pem
+```
+
+Each turn gets a fresh App token for the task's repository alone, which
+expires within the hour.
+
+Escape tests run on demand:
+`cargo test --lib workspace::tests::escape -- --ignored --test-threads=1`
+(see `alloy-server/src/workspace/tests.rs` for the variables they read).
 
 ### Web Search Setup
 

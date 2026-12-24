@@ -291,10 +291,10 @@ mod tests {
         let registry = registry_over(dir.path());
         let tools = tool_list(&registry, None).await;
         // A thread's Claude Code run gets Alloy's tools, read_file included,
-        // but cannot start threads of its own. (A chat's list, with
-        // spawn_thread, is covered in `crate::threads`.)
-        assert_eq!(tools.len(), crate::types::builtin_tools().len() - 1);
-        assert!(!tools.iter().any(|t| t["name"] == "spawn_thread"));
+        // but cannot start threads or workspaces of its own. (A chat's list,
+        // with them, is covered in `crate::threads` and `crate::workspace`.)
+        assert_eq!(tools.len(), crate::types::builtin_tools().len() - 2);
+        assert!(!tools.iter().any(|t| t["name"] == "spawn_thread" || t["name"] == "delegate_coding"));
         // Every entry has the MCP shape: name, description, camelCase inputSchema.
         for t in &tools {
             assert!(t.get("name").and_then(Value::as_str).is_some());

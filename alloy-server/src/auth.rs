@@ -29,6 +29,23 @@ pub async fn ip_allowlist(
     }
 }
 
+/// Turn away requests from a page with no origin of its own (`Origin: null`):
+/// a sandboxed page, such as a coding task's page in the Files view
+/// (`routes::vault_files`). The CORS layer would otherwise echo `null` back
+/// and let it read and write the vault through the API, or open the watch
+/// socket. Alloy's own app always has a real origin.
+pub async fn refuse_opaque_origin(request: Request<axum::body::Body>, next: Next) -> Result<Response, StatusCode> {
+    let opaque = request
+        .headers()
+        .get(axum::http::header::ORIGIN)
+        .is_some_and(|origin| origin.as_bytes().eq_ignore_ascii_case(b"null"));
+    if opaque {
+        tracing::warn!("Rejected a request from a page without an origin: {}", request.uri().path());
+        return Err(StatusCode::FORBIDDEN);
+    }
+    Ok(next.run(request).await)
+}
+
 /// Gate requests that arrived via `tailscale serve`'s reverse proxy when the
 /// "Share on Network" toggle is off.
 ///
@@ -107,6 +124,51 @@ mod tests {
     fn rejects_public_v4() {
         assert!(!is_allowed(IpAddr::V4(Ipv4Addr::new(8, 8, 8, 8))));
         assert!(!is_allowed(IpAddr::V4(Ipv4Addr::new(192, 168, 1, 1))));
+    }
+
+    mod opaque_origin {
+        use axum::{
+            Router,
+            body::Body,
+            http::{Request, StatusCode},
+            routing::{get, post},
+        };
+        use tower::util::ServiceExt;
+
+        /// The real router's layers, in its order, around stand-in routes.
+        fn app() -> Router {
+            Router::new()
+                .route("/api/fs/readTextFile", post(|| async { "the vault" }))
+                .route("/api/watch", get(|| async { "events" }))
+                .layer(tower_http::cors::CorsLayer::very_permissive())
+                .layer(axum::middleware::from_fn(super::super::refuse_opaque_origin))
+        }
+
+        async fn status(method: &str, path: &str, origin: Option<&str>) -> StatusCode {
+            let mut request = Request::builder().method(method).uri(path);
+            if let Some(origin) = origin {
+                request = request.header("origin", origin);
+            }
+            if method == "OPTIONS" {
+                request = request.header("access-control-request-method", "POST");
+            }
+            app().oneshot(request.body(Body::empty()).unwrap()).await.unwrap().status()
+        }
+
+        #[tokio::test]
+        async fn a_sandboxed_page_reaches_nothing() {
+            for (method, path) in [("POST", "/api/fs/readTextFile"), ("OPTIONS", "/api/fs/readTextFile"), ("GET", "/api/watch")] {
+                assert_eq!(status(method, path, Some("null")).await, StatusCode::FORBIDDEN, "{method} {path}");
+                assert_eq!(status(method, path, Some("Null")).await, StatusCode::FORBIDDEN, "{method} {path}");
+            }
+        }
+
+        #[tokio::test]
+        async fn the_app_and_requests_without_an_origin_get_through() {
+            for origin in [None, Some("tauri://localhost"), Some("http://localhost:1420"), Some("https://alloy.example")] {
+                assert_eq!(status("POST", "/api/fs/readTextFile", origin).await, StatusCode::OK, "{origin:?}");
+            }
+        }
     }
 
     mod share_gate {

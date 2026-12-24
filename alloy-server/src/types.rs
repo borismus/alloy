@@ -197,6 +197,17 @@ pub fn builtin_tools() -> Vec<ToolDefinition> {
             &["title", "brief"],
         ),
         def(
+            "delegate_coding",
+            "Hand a coding task to a coding agent (Claude Code) that works in the background in a sandboxed VM of its own: it can write and run code, install packages and use the network, but sees nothing of the user's computer. Use it for anything that needs code written or run, such as a change to a GitHub repository (it works on a branch and opens a draft pull request), a small web page or script, or a data job. Its results go in the user's vault, linked under its reply. It starts at once and returns the task's link; from a local model, it waits for the user to approve the brief first. When it finishes, a summary and the task's link are posted in this conversation, and the user can reply in the task's conversation to continue the same session. The brief is all the context the agent gets: include everything it needs.",
+            &[
+                ("title", "string", "Short human-readable title, shown in the conversation list"),
+                ("brief", "string", "The agent's first message: the complete task, with all the context it needs"),
+                ("repo", "string", "Optional GitHub repository as owner/name, for work that ends in a pull request"),
+                ("model", "string", "Optional Claude model id for the agent"),
+            ],
+            &["title", "brief"],
+        ),
+        def(
             "append_to_note",
             "Append content to a note with provenance tracking. Content is automatically marked with a provenance ID linking it to this chat message. Use for capturing insights, ideas, to-dos as the user talks. Keep appends small and atomic (1-3 lines typically).",
             &[

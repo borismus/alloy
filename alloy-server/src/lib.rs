@@ -29,6 +29,7 @@ pub mod turn_budget;
 pub mod types;
 pub mod vault;
 pub mod vault_writer;
+pub mod workspace;
 
 use std::sync::{Arc, RwLock, atomic::AtomicBool};
 
@@ -92,6 +93,7 @@ pub fn build_router(state: AppState) -> Router {
         .merge(routes::titles::router())
         .merge(routes::proposal::router())
         .merge(routes::mcp::router())
+        .merge(routes::vault_files::router())
         // SPA static assets are a FALLBACK — they only run for paths with
         // no declared route. Using a fallback instead of a /{*path}
         // catch-all means OPTIONS preflight on /api/* paths doesn't end up
@@ -108,5 +110,7 @@ pub fn build_router(state: AppState) -> Router {
         // 413 before the handler runs. Oversized images are downscaled at write
         // time (see routes::fs::write_file); text/stream bodies stay small.
         .layer(DefaultBodyLimit::max(32 * 1024 * 1024))
+        // Outermost, so it turns away even the CORS preflight.
+        .layer(axum::middleware::from_fn(auth::refuse_opaque_origin))
         .with_state(state)
 }

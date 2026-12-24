@@ -80,12 +80,14 @@ async fn decide(State(state): State<AppState>, Json(d): Json<Decision>) -> impl 
         let subject = match proposal.kind {
             ProposalKind::File { .. } => "change",
             ProposalKind::Thread { .. } => "thread",
+            ProposalKind::Workspace { .. } => "coding task",
         };
         return error(StatusCode::CONFLICT, format!("This {subject} was already {decision}."));
     }
     let (decision, subject) = match (d.accept, proposal.kind) {
         (false, ProposalKind::File { path, .. }) => ("rejected", path),
         (false, ProposalKind::Thread { title, .. }) => ("rejected", format!("Thread \"{title}\"")),
+        (false, ProposalKind::Workspace { title, .. }) => ("rejected", format!("Coding task \"{title}\"")),
         (true, ProposalKind::File { path, content }) => {
             let tools = state.live.snapshot().tools.clone();
             let applied = if path == "memory.md" {
@@ -109,11 +111,32 @@ async fn decide(State(state): State<AppState>, Json(d): Json<Decision>) -> impl 
                 model,
                 cloud_trust_only: true,
                 private: false,
+                workspace: None,
             };
             if let Err(e) = state.threads.spawn(spec).await {
                 return error(StatusCode::CONFLICT, e);
             }
             ("accepted", format!("Thread \"{title}\""))
+        }
+        (true, ProposalKind::Workspace { title, brief, model, repo }) => {
+            // The user approved this brief, for this agent in a VM, with push
+            // access to this repository.
+            if let Some(repo) = repo.as_deref().filter(|r| !crate::workspace::valid_repo(r)) {
+                return error(StatusCode::BAD_REQUEST, format!("{repo} isn't a GitHub repository name."));
+            }
+            let spec = ThreadSpec {
+                parent_id: d.conversation_id.clone(),
+                title: title.clone(),
+                brief,
+                model,
+                cloud_trust_only: true,
+                private: false,
+                workspace: Some(crate::workspace::WorkspaceHeader { agent: "claude".into(), repo }),
+            };
+            if let Err(e) = state.threads.spawn(spec).await {
+                return error(StatusCode::CONFLICT, e);
+            }
+            ("accepted", format!("Coding task \"{title}\""))
         }
     };
     if let Err(e) = vault_writer::record_proposal_decision(

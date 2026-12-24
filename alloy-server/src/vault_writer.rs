@@ -38,6 +38,9 @@ struct Conversation {
     /// Set once a finished thread's outcome is in its parent.
     #[serde(rename = "threadReported", default, skip_serializing_if = "Option::is_none")]
     thread_reported: Option<bool>,
+    /// A workspace thread's VM settings (see `crate::workspace`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    workspace: Option<Value>,
     #[serde(default)]
     messages: Vec<Value>,
     // Preserve any other fields (memory_version, lastCompactedAt, etc.).
@@ -258,6 +261,7 @@ pub async fn update_title(vault: &Vault, conversation_id: &str, new_title: &str)
 pub enum ProposalKind {
     File { path: String, content: String },
     Thread { title: String, brief: String, model: String },
+    Workspace { title: String, brief: String, model: String, repo: Option<String> },
 }
 
 /// A persisted proposal and the user's decision, if any.
@@ -284,6 +288,14 @@ fn proposal_kind(tool: &Value) -> Option<ProposalKind> {
         }
         let title = field("title").unwrap_or_default().trim().to_string();
         return Some(ProposalKind::Thread { title, brief, model });
+    }
+    if name == "delegate_coding" || name.ends_with("__delegate_coding") {
+        // The model may be left to its default; the result names it.
+        let model = crate::workspace::proposed_model(result)?;
+        let brief = field("brief").filter(|b| !b.trim().is_empty())?;
+        let title = field("title").unwrap_or_default().trim().to_string();
+        let repo = field("repo").map(|r| r.trim().to_string()).filter(|r| !r.is_empty());
+        return Some(ProposalKind::Workspace { title, brief, model, repo });
     }
     let path = proposed_path(tool)?;
     Some(ProposalKind::File { path, content: field("content")? })
@@ -381,6 +393,7 @@ pub struct NewThread<'a> {
     pub private: bool,
     pub message_id: &'a str,
     pub content: &'a str,
+    pub workspace: Option<&'a crate::workspace::WorkspaceHeader>,
 }
 
 /// Create a thread's conversation file. Returns its path.
@@ -402,6 +415,7 @@ pub async fn create_thread_conversation(vault: &Vault, t: NewThread<'_>) -> anyh
         thread_status: Some("running".into()),
         thread_host: Some(t.host.to_string()),
         thread_reported: None,
+        workspace: t.workspace.map(serde_yaml::to_value).transpose()?,
         messages: vec![Value::Mapping(message)],
         extra: Default::default(),
     };
