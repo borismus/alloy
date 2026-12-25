@@ -508,6 +508,17 @@ async fn run_stream(
     let runs_locally = crate::local::model_is_local(&tools.config, &params.model);
     let model_is_local = runs_locally && !params.cloud_trust_only;
     let system_prompt = apply_private_dirs_hint(system_prompt, &tools.config, model_is_local);
+    // Say what Alloy's tools are for. The model may see little more than
+    // their names, which don't say that Alloy can give it a computer.
+    let caller = session.inner.lock().unwrap().thread.clone();
+    let sees_tools = provider.supports_tools(&upstream_model)
+        || (provider.tools_over_mcp() && self_base_url.is_some());
+    let seen_tools = if sees_tools {
+        tools_for_stream(true, &tools, caller.as_ref()).await
+    } else {
+        Vec::new()
+    };
+    let system_prompt = apply_tools_section(system_prompt, &seen_tools);
     // Strip the leading `/skill_name` token from the user message before it
     // reaches the provider — otherwise the Claude Code CLI treats it as one of
     // its own slash commands ("Unknown command: /skill_name"). The skill is
@@ -899,6 +910,38 @@ fn apply_private_dirs_hint(
     Some(match system {
         Some(s) if !s.trim().is_empty() => format!("{s}\n\n{hint}"),
         _ => hint,
+    })
+}
+
+/// The system prompt's Tools section, for a turn whose model has `tools`.
+/// Measured on Opus through Claude Code: without it, a request to build a page
+/// or a game started a VM thread 2 times in 6 (it wrote the page into the
+/// chat or the vault instead); with it, 6 in 6, and no tool for a question
+/// that needs none.
+fn apply_tools_section(
+    system: Option<String>,
+    tools: &[crate::types::ToolDefinition],
+) -> Option<String> {
+    if tools.is_empty() {
+        return system;
+    }
+    let mut section = String::from(
+        "# Tools\n\n\
+         You act only through Alloy's tools. Their names may carry a prefix, such as \
+         `mcp__alloy__` or `alloy.`.",
+    );
+    if tools.iter().any(|t| t.name == crate::workspace::TOOL) {
+        section.push_str(
+            "\n\nAlloy can give you a computer: `spawn_vm_thread` starts an agent in a \
+             sandboxed Linux VM that writes and runs code, builds web pages and apps, works in \
+             GitHub repositories and makes files. When a request needs something built, run, \
+             tested or checked, start a VM thread rather than writing the whole thing into \
+             the chat.",
+        );
+    }
+    Some(match system {
+        Some(s) if !s.trim().is_empty() => format!("{s}\n\n{section}"),
+        _ => section,
     })
 }
 
@@ -2027,6 +2070,21 @@ echo '{"type":"result","is_error":false,"result":"Logged back in"}'
 
     /// With only local mounts configured, a cloud prompt stays byte-identical —
     /// the pre-existing behavior this change must not regress.
+    #[test]
+    fn the_tools_section_says_what_the_turns_tools_can_do() {
+        let def = |name: &str| crate::types::builtin_tools().into_iter().find(|t| t.name == name).unwrap();
+        // No tools, no section.
+        assert_eq!(apply_tools_section(Some("base".into()), &[]).as_deref(), Some("base"));
+        // Tools: the section follows the prompt.
+        let plain = apply_tools_section(Some("base".into()), &[def("read_file")]).unwrap();
+        assert!(plain.starts_with("base\n\n# Tools\n\n"), "{plain}");
+        assert!(plain.contains("only through Alloy's tools"), "{plain}");
+        // Only a turn that can start a VM thread hears of one.
+        assert!(!plain.contains("spawn_vm_thread"), "{plain}");
+        let vm = apply_tools_section(None, &[def("read_file"), def(crate::workspace::TOOL)]).unwrap();
+        assert!(vm.starts_with("# Tools") && vm.contains("`spawn_vm_thread` starts an agent"), "{vm}");
+    }
+
     #[test]
     fn cloud_prompt_is_untouched_when_nothing_is_shared() {
         let cfg = cfg_with_mount(Some("secret notes"));

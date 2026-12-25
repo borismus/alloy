@@ -448,6 +448,13 @@ pub trait Provider: Send + Sync {
         true
     }
 
+    /// Does this provider take Alloy's tools over the MCP bridge instead
+    /// (`StreamRequest::mcp`)? The coding-agent CLIs do: they discover the
+    /// tools themselves, so `supports_tools` is false for them.
+    fn tools_over_mcp(&self) -> bool {
+        false
+    }
+
     /// Can this provider+model accept image attachments? Surfaced through
     /// `/api/models` so the composer can refuse an attachment up front instead
     /// of dropping it silently mid-request — a text-only provider otherwise

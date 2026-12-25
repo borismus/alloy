@@ -35,18 +35,11 @@ use crate::providers::{
 };
 use crate::types::{ToolCall, ToolResult};
 
-/// Claude Code's standard built-in tools, hard-disabled so the subscription
-/// model acts ONLY through Alloy's MCP tools (`mcp__alloy__*`). We can't use
-/// `--tools` to allow-list (it breaks MCP tool-calling when Claude defers tools
-/// behind ToolSearch) and we can't use `--bare`/`CLAUDE_CODE_SIMPLE` (they
-/// disable subscription auth) — so an explicit deny list is the only lever that
-/// keeps real MCP tool execution working. This covers the stable built-in set;
-/// in particular `Skill` is denied so the model uses Alloy's `use_skill` instead
-/// of Claude Code's own skills (which can shell out via e.g. `run-applescript`).
-/// A user's *custom* plugin tools aren't enumerable here and are left intact —
-/// they're the user's own, and the host-access vectors (Bash/Read/Write/Skill)
-/// are closed. Claude's session-local Cron and Task-management tools are also
-/// denied so they can't be mistaken for Alloy's persisted scheduled tasks.
+/// Claude Code's built-in tools that reach this machine or stand in for
+/// Alloy's own. A backstop: chats already allow none of Claude Code's tools
+/// (`--tools ""`, see `chat_tools`). `Skill` in particular must stay off so the
+/// model uses Alloy's `use_skill`, not Claude Code's skills, which can shell
+/// out; Cron and Task tools so they aren't taken for Alloy's scheduled tasks.
 const DISALLOWED_NATIVE_TOOLS: &[&str] = &[
     "Bash",
     "BashOutput",
@@ -448,6 +441,31 @@ fn claude_model_display_name(model: &str) -> String {
     name
 }
 
+/// Give a chat's Claude Code run Alloy's tools and none of its own.
+///
+/// `--tools ""` allows none of Claude Code's built-in tools, so a tool a later
+/// Claude Code adds stays off without Alloy knowing its name. With no
+/// ToolSearch to load them on demand, Claude Code lists Alloy's MCP tools in
+/// full up front; `ENABLE_TOOL_SEARCH=false` makes sure of that on any version.
+/// The deny list stays as a backstop. Without an MCP bridge (server URL
+/// unknown) the model runs text-only.
+fn chat_tools(cmd: &mut Command, mcp: Option<&crate::providers::McpBridge>) {
+    cmd.arg("--tools").arg("");
+    cmd.env("ENABLE_TOOL_SEARCH", "false");
+    cmd.arg("--disallowedTools").args(DISALLOWED_NATIVE_TOOLS);
+    if let Some(mcp) = mcp {
+        let url = format!(
+            "{}/api/mcp?session={}&token={}",
+            mcp.base_url, mcp.session_id, mcp.token
+        );
+        let cfg = json!({ "mcpServers": { "alloy": { "type": "http", "url": url } } });
+        cmd.arg("--mcp-config").arg(cfg.to_string());
+        cmd.arg("--allowedTools").arg("mcp__alloy__*");
+    } else {
+        cmd.arg("--mcp-config").arg(r#"{"mcpServers":{}}"#);
+    }
+}
+
 #[async_trait]
 impl Provider for CliClaudeProvider {
     async fn stream(&self, req: StreamRequest) -> anyhow::Result<StreamResult> {
@@ -466,26 +484,7 @@ impl Provider for CliClaudeProvider {
             .arg("--verbose")
             .arg("--max-turns")
             .arg(req.execution_policy.cli_agent_turns.to_string());
-        // Tool parity: route tool calls through Alloy's MCP bridge (our built-in
-        // tools), and hard-disable Claude Code's native host tools so the model
-        // can only act through Alloy. Without an MCP bridge (server URL unknown),
-        // the model runs text-only — never with native host tools.
-        // Disable Claude Code's standard built-in tools so the model acts only
-        // through Alloy's MCP tools. (Leaves ToolSearch + any plugin tools, which
-        // Claude Code uses to surface deferred MCP tools — disabling those breaks
-        // MCP tool-calling.)
-        cmd.arg("--disallowedTools").args(DISALLOWED_NATIVE_TOOLS);
-        if let Some(mcp) = &req.mcp {
-            let url = format!(
-                "{}/api/mcp?session={}&token={}",
-                mcp.base_url, mcp.session_id, mcp.token
-            );
-            let cfg = json!({ "mcpServers": { "alloy": { "type": "http", "url": url } } });
-            cmd.arg("--mcp-config").arg(cfg.to_string());
-            cmd.arg("--allowedTools").arg("mcp__alloy__*");
-        } else {
-            cmd.arg("--mcp-config").arg(r#"{"mcpServers":{}}"#);
-        }
+        chat_tools(&mut cmd, req.mcp.as_ref());
         if let Some(sys) = system.as_deref().filter(|s| !s.is_empty()) {
             cmd.arg("--system-prompt").arg(sys);
         }
@@ -559,6 +558,10 @@ impl Provider for CliClaudeProvider {
     /// loop must not attach tools for this provider.
     fn supports_tools(&self, _model: &str) -> bool {
         false
+    }
+
+    fn tools_over_mcp(&self) -> bool {
+        true
     }
 
     /// stream-json user messages take Anthropic `document` blocks, so PDFs go
@@ -1148,6 +1151,27 @@ mod tests {
         let r = extract_tool_results(&arr_form);
         assert_eq!(r[0].content, "line1\nline2");
         assert_eq!(r[0].is_error, Some(true));
+    }
+
+    #[test]
+    fn a_chat_gets_alloys_tools_and_none_of_claude_codes() {
+        let bridge = crate::providers::McpBridge {
+            base_url: "http://127.0.0.1:1".into(),
+            session_id: "s".into(),
+            token: "t".into(),
+        };
+        for mcp in [Some(&bridge), None] {
+            let mut cmd = Command::new("claude");
+            chat_tools(&mut cmd, mcp);
+            let args: Vec<String> = cmd.as_std().get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+            // An allow-list of none, so tools Claude Code adds later stay off.
+            let tools = args.iter().position(|a| a == "--tools").expect("--tools");
+            assert_eq!(args[tools + 1], "", "{args:?}");
+            // And Alloy's tools are listed up front, not behind ToolSearch.
+            let search = cmd.as_std().get_envs().find(|(k, _)| *k == "ENABLE_TOOL_SEARCH");
+            assert_eq!(search.and_then(|(_, v)| v).and_then(|v| v.to_str()), Some("false"));
+            assert_eq!(args.iter().any(|a| a == "mcp__alloy__*"), mcp.is_some(), "{args:?}");
+        }
     }
 
     #[test]
