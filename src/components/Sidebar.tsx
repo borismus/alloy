@@ -208,6 +208,8 @@ interface SidebarProps {
   externalEditor: ExternalEditor;
   // Mobile props
   fullScreen?: boolean;
+  /** Kept mounted but out of sight, as on a phone while something is open. */
+  hidden?: boolean;
   onMobileBack?: () => void;
 }
 
@@ -230,6 +232,7 @@ export const Sidebar = forwardRef<SidebarHandle, SidebarProps>(function Sidebar(
   onDeleteNote,
   externalEditor,
   fullScreen,
+  hidden,
   onMobileBack,
 }, ref) {
   const textareaProps = useTextareaProps();
@@ -510,7 +513,7 @@ export const Sidebar = forwardRef<SidebarHandle, SidebarProps>(function Sidebar(
   };
 
   return (
-    <div className={`sidebar ${fullScreen ? 'full-screen' : ''}`}>
+    <div className={`sidebar ${fullScreen ? 'full-screen' : ''}`} hidden={hidden}>
       {!fullScreen && <div className="window-drag-strip" data-tauri-drag-region />}
       {fullScreen && onMobileBack && (
         <div className="mobile-sidebar-header">

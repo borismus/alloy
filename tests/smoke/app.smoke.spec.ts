@@ -521,7 +521,8 @@ test('task model and email controls persist direct changes', async ({ page }) =>
   await expect(emailSwitch).toBeEnabled();
   await expect(scheduleSwitch).toBeEnabled();
   await page.reload();
-  await expect(page.locator('.task-detail-view, .timeline-item').first()).toBeVisible();
+  // On a phone the list stays in the page, hidden, behind an open task.
+  await expect(page.locator('.task-detail-view, .timeline-item').filter({ visible: true }).first()).toBeVisible();
   if (await page.getByRole('button', { name: 'Run now' }).count() === 0) {
     await page.locator('.timeline-item').filter({ hasText: 'Daily standup prompt' }).click();
   }
@@ -582,6 +583,29 @@ test('dark mode keeps syntax-highlighted code legible', async ({ page }) => {
     }).reduce((minimum, contrast) => Math.min(minimum, contrast), Infinity);
   });
   expect(minimumContrast).toBeGreaterThanOrEqual(4.5);
+});
+
+test('mobile: Back returns to the list where it was, search and all', async ({ page }, testInfo) => {
+  test.skip(!testInfo.project.name.startsWith('mobile'), 'the list and a thread share the screen only on a phone');
+  // A short phone, so the seeded list scrolls well past a screenful.
+  await page.setViewportSize({ width: 390, height: 600 });
+  const list = page.locator('.timeline-list');
+  await list.evaluate(el => { el.scrollTop = el.scrollHeight; });
+  const scrolled = await list.evaluate(el => el.scrollTop);
+  expect(scrolled).toBeGreaterThan(200);
+
+  // An old thread, far down the list.
+  await page.locator('.timeline-item.conversation', { hasText: 'Welcome to Alloy' }).click();
+  await expect(page.locator('.item-header h2')).toHaveText('Welcome to Alloy');
+  await page.getByRole('button', { name: 'Go back' }).first().click();
+  await expect(list).toBeVisible();
+  await expect.poll(() => list.evaluate(el => el.scrollTop)).toBe(scrolled);
+
+  // What was searched for is still there too.
+  await page.getByRole('searchbox', { name: 'Search' }).fill('Trip');
+  await page.locator('.timeline-item.conversation', { hasText: 'Trip planning' }).click();
+  await page.getByRole('button', { name: 'Go back' }).first().click();
+  await expect(page.getByRole('searchbox', { name: 'Search' })).toHaveValue('Trip');
 });
 
 test('mobile: the composer stays within two rows', async ({ page }, testInfo) => {

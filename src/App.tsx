@@ -1462,11 +1462,14 @@ function AppContent() {
         <FileOpenerContext.Provider value={handleOpenFile}>
         <div className="app">
         {isMobile ? (
-          // Mobile layout - show one view at a time
-          mobileView === 'list' ? (
+          // Mobile layout - show one view at a time. The list stays mounted,
+          // only hidden, so Back finds it where it was: scrolled, searched,
+          // its long-list row heights still measured.
+          <>
             <Sidebar
               ref={sidebarRef}
               fullScreen
+              hidden={mobileView !== 'list'}
               onMobileBack={() => setMobileView('conversation')}
               timelineItems={timelineItems}
               activeFilter={timelineFilter}
@@ -1485,7 +1488,7 @@ function AppContent() {
               onDeleteTask={handleDeleteTask}
               onDeleteNote={handleDeleteNote}
             />
-          ) : (
+          {mobileView === 'conversation' && (
           <div className="main-panel" ref={mainPanelRef}>
             {showFind && (
               <FindInConversation
@@ -1583,7 +1586,8 @@ function AppContent() {
               />
             )}
           </div>
-          )
+          )}
+          </>
         ) : (
           // Desktop layout - sidebar + main panel
           <>
