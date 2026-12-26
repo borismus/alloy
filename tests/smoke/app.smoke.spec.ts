@@ -448,6 +448,22 @@ test('a second failed turn does not erase the first', async ({ page }) => {
   await expect(failed).toHaveCount(before + 2);
 });
 
+test('the task list carries only the newest result, and a task page shows them all', async ({ page }) => {
+  // The list's copy leaves the older result out, which keeps startup small...
+  const listed = await (await page.request.get('/api/tasks')).json();
+  const reading = listed['2024-01-11-0900-dd04.yaml'].content as string;
+  expect(reading).toContain('messagesTrimmed: true');
+  expect(reading).toContain('The Bitter Lesson');
+  expect(reading).not.toContain('Attention Is All You Need');
+
+  // ...and opening the task loads the whole file, so its older run still shows
+  // what it delivered.
+  await page.locator('.timeline-item').filter({ hasText: 'Weekly reading pick' }).click();
+  const runs = page.locator('.history-entry .history-summary');
+  await expect(runs.first()).toContainText('The Bitter Lesson');
+  await expect(runs.nth(1)).toContainText('Attention Is All You Need');
+});
+
 test('task model and email controls persist direct changes', async ({ page }) => {
   await page.locator('.timeline-item').filter({ hasText: 'Daily standup prompt' }).click();
   await expect(page.getByRole('button', { name: 'Run now' })).toBeVisible();
@@ -505,7 +521,8 @@ test('task model and email controls persist direct changes', async ({ page }) =>
   await expect(emailSwitch).toBeEnabled();
   await expect(scheduleSwitch).toBeEnabled();
   await page.reload();
-  await expect(page.locator('.task-detail-view, .timeline-item').first()).toBeVisible();
+  // On a phone the list stays in the page, hidden, behind an open task.
+  await expect(page.locator('.task-detail-view, .timeline-item').filter({ visible: true }).first()).toBeVisible();
   if (await page.getByRole('button', { name: 'Run now' }).count() === 0) {
     await page.locator('.timeline-item').filter({ hasText: 'Daily standup prompt' }).click();
   }
@@ -566,6 +583,29 @@ test('dark mode keeps syntax-highlighted code legible', async ({ page }) => {
     }).reduce((minimum, contrast) => Math.min(minimum, contrast), Infinity);
   });
   expect(minimumContrast).toBeGreaterThanOrEqual(4.5);
+});
+
+test('mobile: Back returns to the list where it was, search and all', async ({ page }, testInfo) => {
+  test.skip(!testInfo.project.name.startsWith('mobile'), 'the list and a thread share the screen only on a phone');
+  // A short phone, so the seeded list scrolls well past a screenful.
+  await page.setViewportSize({ width: 390, height: 600 });
+  const list = page.locator('.timeline-list');
+  await list.evaluate(el => { el.scrollTop = el.scrollHeight; });
+  const scrolled = await list.evaluate(el => el.scrollTop);
+  expect(scrolled).toBeGreaterThan(200);
+
+  // An old thread, far down the list.
+  await page.locator('.timeline-item.conversation', { hasText: 'Welcome to Alloy' }).click();
+  await expect(page.locator('.item-header h2')).toHaveText('Welcome to Alloy');
+  await page.getByRole('button', { name: 'Go back' }).first().click();
+  await expect(list).toBeVisible();
+  await expect.poll(() => list.evaluate(el => el.scrollTop)).toBe(scrolled);
+
+  // What was searched for is still there too.
+  await page.getByRole('searchbox', { name: 'Search' }).fill('Trip');
+  await page.locator('.timeline-item.conversation', { hasText: 'Trip planning' }).click();
+  await page.getByRole('button', { name: 'Go back' }).first().click();
+  await expect(page.getByRole('searchbox', { name: 'Search' })).toHaveValue('Trip');
 });
 
 test('mobile: the composer stays within two rows', async ({ page }, testInfo) => {
@@ -647,7 +687,9 @@ test('the row menu opens at its button', async ({ page }) => {
   await expect(menu).toBeVisible();
   const t = (await trigger.boundingBox())!;
   const m = (await menu.boundingBox())!;
-  expect(Math.abs(m.y - (t.y + t.height / 2))).toBeLessThan(80);
+  // Below the button, or above it near the window's bottom edge.
+  const mid = t.y + t.height / 2;
+  expect(Math.min(Math.abs(m.y - mid), Math.abs(m.y + m.height - mid))).toBeLessThan(80);
   await page.keyboard.press('Escape');
   await expect(menu).toBeHidden();
 });
@@ -784,4 +826,73 @@ test('a local model keeps its Local tag while its host is unreachable', async ({
   await expect(row.getByText('Local', { exact: true })).toBeVisible();
   const cloudRow = page.locator('.timeline-item', { hasText: 'Welcome to Alloy' });
   await expect(cloudRow.getByText('Local', { exact: true })).toHaveCount(0);
+});
+
+test('a VM thread\'s page is an output in the list, runs locked down, and keeps its data in the vault', async ({ page }) => {
+  const vault = process.env.ALLOY_SMOKE_VAULT!;
+  const stored = join(vault, 'outputs/2024-01-19-0910-hh07-trip-counter/.index.html.storage.json');
+  await unlink(stored).catch(() => {});
+  const header = page.locator('.item-header');
+
+  // There is no Files button: what a VM thread made is in the list.
+  await expect(page.getByRole('button', { name: 'Files', exact: true })).toHaveCount(0);
+  const output = page.locator('.timeline-item.output', { hasText: 'Trip counter' });
+  await expect(output.getByText('Output', { exact: true })).toBeVisible();
+  await expect(output).toContainText('Web page');
+
+  // A chip in the thread opens it in the main view.
+  await page.locator('.timeline-item.conversation', { hasText: 'Trip counter' }).click();
+  const chip = page.locator('.markdown-content .file-chip', { hasText: 'index.html' });
+  await chip.click();
+  await expect(header.locator('h2')).toHaveText('Trip counter');
+  await expect(header.locator('.item-header-subtitle')).toHaveText('Output of Trip counter');
+  const frame = page.frameLocator('iframe.files-frame');
+  await expect(frame.locator('#count')).toHaveText('count 0');
+  await expect(frame.locator('#api')).toHaveText('api blocked');
+
+  await frame.locator('#mark').click();
+  await expect(frame.locator('#count')).toHaveText('saved 1');
+  await expect.poll(async () => readFile(stored, 'utf8').catch(() => '')).toBe('{"count":"1"}');
+
+  // Back returns to the thread, on a phone too; opened again, the page has what it saved.
+  await header.getByRole('button', { name: 'Go back' }).click();
+  await expect(chip).toBeVisible();
+  await chip.click();
+  await expect(frame.locator('#count')).toHaveText('count 1');
+
+  // In a browser tab of its own, it's just as locked down, with what it saved.
+  const [tab] = await Promise.all([
+    page.context().waitForEvent('page'), // noopener: not this page's popup
+    page.getByRole('button', { name: 'Open in browser' }).click(),
+  ]);
+  await expect(tab.locator('#count')).toHaveText('count 1');
+  await expect(tab.locator('#api')).toHaveText('api blocked');
+  await tab.locator('#mark').click();
+  await expect(tab.locator('#count')).toHaveText('saved 2');
+  await tab.close();
+  await unlink(stored).catch(() => {});
+
+  // It leads back to the thread that made it.
+  await header.getByRole('link', { name: 'Trip counter' }).click();
+  await expect(header.locator('.item-header-subtitle')).toHaveText('VM thread from Trip planning');
+});
+
+test('a VM thread is marked as one in the list, and its header reads like any thread\'s', async ({ page }) => {
+  const row = page.locator('.timeline-item.conversation', { hasText: 'Trip counter' });
+  await expect(row.getByText('VM', { exact: true })).toBeVisible();
+  await expect(page.locator('.timeline-item', { hasText: 'Trip planning' }).getByText('VM', { exact: true })).toHaveCount(0);
+
+  await row.click();
+  const header = page.locator('.item-header');
+  await expect(header.locator('.item-header-subtitle')).toHaveText('VM thread from Trip planning');
+  await expect(page.getByRole('region', { name: 'Brief' })).toContainText('a counter that keeps its count');
+  await expect(page.getByRole('region', { name: 'Brief' })).not.toContainText('Started as a thread from');
+  await expect(page.getByPlaceholder('Reply to the agent…')).toBeVisible();
+  // The header's thread line stays inside it, on a phone too.
+  const viewport = page.viewportSize()!;
+  const subtitle = await header.locator('.item-header-subtitle').boundingBox();
+  expect(subtitle!.x + subtitle!.width).toBeLessThanOrEqual(viewport.width);
+
+  await header.getByRole('link', { name: 'Trip planning' }).click();
+  await expect(page.locator('.item-header h2')).toHaveText('Trip planning');
 });

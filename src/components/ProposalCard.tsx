@@ -112,9 +112,9 @@ interface ThreadProposalCardProps {
 }
 
 /**
- * A thread a local conversation's model wants to start on a cloud model. Its
- * brief is the only thing that would leave the device, so the user sees exactly
- * that text, and nothing is sent until they approve it.
+ * A thread a local conversation's model wants to start on a cloud model, or a
+ * VM thread any conversation wants to start. The user sees exactly the brief
+ * (and a VM thread's repository), and nothing starts until they approve it.
  */
 export function ThreadProposalCard({
   conversationId,
@@ -141,21 +141,29 @@ export function ThreadProposalCard({
     }
   };
 
+  const workspace = proposal.kind === 'workspace';
+  const noun = workspace ? 'VM thread' : 'Thread';
+  const lowerNoun = workspace ? 'VM thread' : 'thread';
   if (decision) {
     return (
       <div className="proposal decided" role="status">
-        {decision === 'accepted' ? 'Thread started.' : 'Thread rejected.'}
+        {decision === 'accepted' ? `${noun} started.` : `${noun} rejected.`}
       </div>
     );
   }
 
   return (
-    <div className="proposal" role="group" aria-label="Proposed thread">
+    <div className="proposal" role="group" aria-label={`Proposed ${lowerNoun}`}>
       <div className="proposal-title">
-        Start thread{proposal.title ? ` “${proposal.title}”` : ''} on <code>{proposal.model}</code>?
+        Start {lowerNoun}{proposal.title ? ` “${proposal.title}”` : ''} on <code>{proposal.model}</code>?
       </div>
       <p className="proposal-note">
-        This conversation runs on a local model. Approving sends exactly this brief to a cloud model.
+        {workspace
+          ? <>Approving runs Claude Code with this brief in a VM that sees only its own folder.{' '}
+              {proposal.repo
+                ? <>It can push branches and open pull requests in <code>{proposal.repo}</code>.</>
+                : 'It has no access to GitHub.'}</>
+          : 'This conversation runs on a local model. Approving sends exactly this brief to a cloud model.'}
       </p>
       <pre className="proposal-brief">{proposal.brief}</pre>
       {error && <p className="proposal-error">{error}</p>}

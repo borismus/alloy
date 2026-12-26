@@ -60,6 +60,34 @@ pub struct RawConfig {
     /// read these values; individual tasks may override them again.
     #[serde(default)]
     pub task_execution: Option<crate::execution_policy::ExecutionOverrides>,
+
+    /// Settings for VM threads (`spawn_vm_thread`, `crate::workspace`). The
+    /// tool is offered wherever a VM can run and a Claude token is set; this
+    /// block is only needed to give tasks a GitHub repository.
+    #[serde(default)]
+    pub workspaces: Option<WorkspacesConfig>,
+}
+
+/// `workspaces:` block. See `crate::workspace`.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WorkspacesConfig {
+    /// Where task folders live, outside the vault. Default:
+    /// `~/Library/Application Support/Alloy/workspaces`.
+    #[serde(default)]
+    pub root: Option<String>,
+    /// The GitHub App a workspace pushes and opens pull requests as. Without
+    /// it, a workspace can't be given a repository.
+    #[serde(default)]
+    pub github_app: Option<GithubAppConfig>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GithubAppConfig {
+    pub app_id: u64,
+    /// The App's private key (`.pem`). Keep it outside the vault.
+    pub private_key_path: String,
 }
 
 /// `services:` block. Concern-grouped credentials for outbound integrations.
@@ -243,6 +271,8 @@ pub struct Config {
     pub compaction: crate::compaction::CompactionSettings,
     /// Optional global limits for scheduled and manual task runs.
     pub task_execution: crate::execution_policy::ExecutionOverrides,
+    /// `None` unless `workspaces:` is set.
+    pub workspaces: Option<WorkspacesConfig>,
 }
 
 impl Default for Config {
@@ -259,6 +289,7 @@ impl Default for Config {
             private_read_only_dirs: Vec::new(),
             compaction: crate::compaction::CompactionSettings::default(),
             task_execution: crate::execution_policy::ExecutionOverrides::default(),
+            workspaces: None,
         }
     }
 }
@@ -470,6 +501,7 @@ impl Config {
             private_read_only_dirs,
             compaction,
             task_execution: raw.task_execution.unwrap_or_default(),
+            workspaces: raw.workspaces,
         }
     }
 

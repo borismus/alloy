@@ -638,6 +638,10 @@ impl Provider for CliCodexProvider {
         false
     }
 
+    fn tools_over_mcp(&self) -> bool {
+        true
+    }
+
     /// App-server accepts both image data URLs and local image paths. Alloy has
     /// already resolved vault attachments to base64, so turns use data URLs and
     /// never grant Codex direct filesystem access to the vault.

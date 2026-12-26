@@ -27,6 +27,8 @@ export function loadSelectedItem(): SelectedItem {
     // Guard against hand-edited or stale shapes rather than letting a bad value
     // crash startup — losing the selection is recoverable, failing to boot isn't.
     if (!parsed || typeof parsed !== 'object' || typeof parsed.id !== 'string') return null;
+    // A kind of view an older version had (Files, All outputs) opens the list instead.
+    if (!['conversation', 'note', 'task', 'output'].includes(parsed.type)) return null;
     return parsed;
   } catch {
     return null;

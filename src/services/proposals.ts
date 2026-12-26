@@ -20,9 +20,13 @@ export function proposedPath(tool: ToolUse): string | null {
 }
 
 export interface ThreadProposal {
+  /** A thread on a cloud model, or a VM thread (an agent in a VM). */
+  kind: 'thread' | 'workspace';
   title: string;
   brief: string;
   model: string;
+  /** A VM thread's GitHub repository (owner/name), if it has one. */
+  repo?: string;
 }
 
 /**
@@ -32,6 +36,24 @@ export interface ThreadProposal {
  * alloy-server/src/vault_writer.rs.
  */
 export function proposedThread(tool: ToolUse): ThreadProposal | null {
+  // `delegate_coding` is its name in conversations from before 0.6.
+  const isWorkspace = ['spawn_vm_thread', 'delegate_coding'].some(name => tool.type === name || tool.type.endsWith(`__${name}`));
+  if (isWorkspace) {
+    // Every workspace waits for approval. Its model may be left to the
+    // default, so the result names it. Mirrors proposed_model in
+    // alloy-server/src/workspace/mod.rs.
+    const { title, brief, repo } = tool.input ?? {};
+    const model = tool.result?.match(/^Proposed a (?:VM thread|coding task) on (\S+?)\.(?: |$)/)?.[1];
+    if (tool.isError || !model || typeof brief !== 'string' || !brief.trim()) return null;
+    const trimmedRepo = typeof repo === 'string' ? repo.trim() : '';
+    return {
+      kind: 'workspace',
+      title: typeof title === 'string' ? title.trim() : '',
+      brief,
+      model,
+      ...(trimmedRepo ? { repo: trimmedRepo } : {}),
+    };
+  }
   const isThread = tool.type === 'spawn_thread' || tool.type.endsWith('__spawn_thread');
   const { title, brief, model } = tool.input ?? {};
   if (!isThread || tool.isError || typeof brief !== 'string' || !brief.trim() || typeof model !== 'string') {
@@ -41,7 +63,7 @@ export function proposedThread(tool: ToolUse): ThreadProposal | null {
   // never match the result that names it, and no card would show.
   const normalized = model.trim();
   if (!tool.result?.startsWith(`Proposed a thread on ${normalized}.`)) return null;
-  return { title: typeof title === 'string' ? title.trim() : '', brief, model: normalized };
+  return { kind: 'thread', title: typeof title === 'string' ? title.trim() : '', brief, model: normalized };
 }
 
 /** Accept (write it, or start the thread) or reject a proposal. */

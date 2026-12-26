@@ -404,11 +404,14 @@ mod tests {
     struct TempDir(PathBuf);
     impl TempDir {
         fn new(tag: &str) -> Self {
+            // Unique even when tests start in the same microsecond.
+            static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
             let mut p = std::env::temp_dir();
             p.push(format!(
-                "alloy-convpriv-{}-{}-{}",
+                "alloy-convpriv-{}-{}-{}-{}",
                 tag,
                 std::process::id(),
+                NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
                 std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .unwrap()

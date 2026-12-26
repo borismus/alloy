@@ -221,6 +221,9 @@ export interface ScheduledTask {
   history?: TaskAttempt[];
   running?: TaskRun;
   messages: Message[];
+  /** Set on a task from the task list, which carries only its newest
+   *  delivered result; its page loads the whole file (`loadTask`). */
+  messagesTrimmed?: boolean;
 }
 
 export interface Conversation {
@@ -245,6 +248,8 @@ export interface Conversation {
   parentId?: string;
   threadStatus?: 'running' | 'done' | 'failed';
   threadHost?: string;
+  /** Set on a workspace thread: a coding agent in a VM (alloy-server/src/workspace). */
+  workspace?: { agent: string; repo?: string };
   messages: Message[];
   // ISO timestamp of the most recent compaction (auto or manual). Omitted if never compacted.
   lastCompactedAt?: string;
@@ -321,7 +326,14 @@ export interface ConversationStreamingState {
 }
 
 // Timeline filter type (replaces old SidebarTab)
-export type TimelineFilter = 'all' | 'conversations' | 'notes' | 'tasks' | 'skills';
+export type TimelineFilter = 'all' | 'conversations' | 'notes' | 'tasks' | 'skills' | 'outputs';
+
+/** A VM thread's results: its folder under `outputs/` (see `GET /api/outputs`). */
+export interface OutputInfo {
+  folder: string;          // `outputs/<its thread's file stem>`
+  files: string[];         // paths within it, sorted
+  modified: number;        // when the newest file last changed, ms
+}
 
 // Note metadata for sidebar display
 export interface NoteInfo {
@@ -333,8 +345,8 @@ export interface NoteInfo {
 
 // Unified timeline item for sidebar display
 export interface TimelineItem {
-  type: 'conversation' | 'note' | 'task';
-  id: string;              // conversation id, note filename, or task id
+  type: 'conversation' | 'note' | 'task' | 'output';
+  id: string;              // conversation id, note filename, task id, or output folder
   title: string;           // display title
   lastUpdated: number;     // unix timestamp for sorting
   preview?: string;        // optional preview text
@@ -342,6 +354,8 @@ export interface TimelineItem {
   conversation?: Conversation;
   note?: NoteInfo;
   task?: ScheduledTask;
+  output?: OutputInfo;
+  threadId?: string;       // an output's thread
 }
 
 // Selection state for main panel routing
@@ -349,4 +363,5 @@ export type SelectedItem =
   | { type: 'conversation'; id: string }
   | { type: 'note'; id: string }      // id = filename
   | { type: 'task'; id: string }
+  | { type: 'output'; id: string; file?: string }  // id = its folder; file = the one shown
   | null;

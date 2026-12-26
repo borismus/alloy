@@ -35,18 +35,11 @@ use crate::providers::{
 };
 use crate::types::{ToolCall, ToolResult};
 
-/// Claude Code's standard built-in tools, hard-disabled so the subscription
-/// model acts ONLY through Alloy's MCP tools (`mcp__alloy__*`). We can't use
-/// `--tools` to allow-list (it breaks MCP tool-calling when Claude defers tools
-/// behind ToolSearch) and we can't use `--bare`/`CLAUDE_CODE_SIMPLE` (they
-/// disable subscription auth) — so an explicit deny list is the only lever that
-/// keeps real MCP tool execution working. This covers the stable built-in set;
-/// in particular `Skill` is denied so the model uses Alloy's `use_skill` instead
-/// of Claude Code's own skills (which can shell out via e.g. `run-applescript`).
-/// A user's *custom* plugin tools aren't enumerable here and are left intact —
-/// they're the user's own, and the host-access vectors (Bash/Read/Write/Skill)
-/// are closed. Claude's session-local Cron and Task-management tools are also
-/// denied so they can't be mistaken for Alloy's persisted scheduled tasks.
+/// Claude Code's built-in tools that reach this machine or stand in for
+/// Alloy's own. A backstop: chats already allow none of Claude Code's tools
+/// (`--tools ""`, see `chat_tools`). `Skill` in particular must stay off so the
+/// model uses Alloy's `use_skill`, not Claude Code's skills, which can shell
+/// out; Cron and Task tools so they aren't taken for Alloy's scheduled tasks.
 const DISALLOWED_NATIVE_TOOLS: &[&str] = &[
     "Bash",
     "BashOutput",
@@ -448,6 +441,31 @@ fn claude_model_display_name(model: &str) -> String {
     name
 }
 
+/// Give a chat's Claude Code run Alloy's tools and none of its own.
+///
+/// `--tools ""` allows none of Claude Code's built-in tools, so a tool a later
+/// Claude Code adds stays off without Alloy knowing its name. With no
+/// ToolSearch to load them on demand, Claude Code lists Alloy's MCP tools in
+/// full up front; `ENABLE_TOOL_SEARCH=false` makes sure of that on any version.
+/// The deny list stays as a backstop. Without an MCP bridge (server URL
+/// unknown) the model runs text-only.
+fn chat_tools(cmd: &mut Command, mcp: Option<&crate::providers::McpBridge>) {
+    cmd.arg("--tools").arg("");
+    cmd.env("ENABLE_TOOL_SEARCH", "false");
+    cmd.arg("--disallowedTools").args(DISALLOWED_NATIVE_TOOLS);
+    if let Some(mcp) = mcp {
+        let url = format!(
+            "{}/api/mcp?session={}&token={}",
+            mcp.base_url, mcp.session_id, mcp.token
+        );
+        let cfg = json!({ "mcpServers": { "alloy": { "type": "http", "url": url } } });
+        cmd.arg("--mcp-config").arg(cfg.to_string());
+        cmd.arg("--allowedTools").arg("mcp__alloy__*");
+    } else {
+        cmd.arg("--mcp-config").arg(r#"{"mcpServers":{}}"#);
+    }
+}
+
 #[async_trait]
 impl Provider for CliClaudeProvider {
     async fn stream(&self, req: StreamRequest) -> anyhow::Result<StreamResult> {
@@ -466,26 +484,7 @@ impl Provider for CliClaudeProvider {
             .arg("--verbose")
             .arg("--max-turns")
             .arg(req.execution_policy.cli_agent_turns.to_string());
-        // Tool parity: route tool calls through Alloy's MCP bridge (our built-in
-        // tools), and hard-disable Claude Code's native host tools so the model
-        // can only act through Alloy. Without an MCP bridge (server URL unknown),
-        // the model runs text-only — never with native host tools.
-        // Disable Claude Code's standard built-in tools so the model acts only
-        // through Alloy's MCP tools. (Leaves ToolSearch + any plugin tools, which
-        // Claude Code uses to surface deferred MCP tools — disabling those breaks
-        // MCP tool-calling.)
-        cmd.arg("--disallowedTools").args(DISALLOWED_NATIVE_TOOLS);
-        if let Some(mcp) = &req.mcp {
-            let url = format!(
-                "{}/api/mcp?session={}&token={}",
-                mcp.base_url, mcp.session_id, mcp.token
-            );
-            let cfg = json!({ "mcpServers": { "alloy": { "type": "http", "url": url } } });
-            cmd.arg("--mcp-config").arg(cfg.to_string());
-            cmd.arg("--allowedTools").arg("mcp__alloy__*");
-        } else {
-            cmd.arg("--mcp-config").arg(r#"{"mcpServers":{}}"#);
-        }
+        chat_tools(&mut cmd, req.mcp.as_ref());
         if let Some(sys) = system.as_deref().filter(|s| !s.is_empty()) {
             cmd.arg("--system-prompt").arg(sys);
         }
@@ -511,160 +510,17 @@ impl Provider for CliClaudeProvider {
             let _ = stdin.shutdown().await;
         }
 
-        // Drain stderr concurrently so a chatty child can't deadlock on a full
-        // pipe; collected at the end and surfaced only if the run fails.
-        let stderr_handle = child.stderr.take().map(|mut stderr| {
-            tokio::spawn(async move {
-                let mut buf = String::new();
-                let _ = stderr.read_to_string(&mut buf).await;
-                buf
-            })
-        });
-
-        let stdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| anyhow::anyhow!("claude CLI produced no stdout"))?;
-        let mut lines = BufReader::new(stdout).lines();
-
-        let mut content = String::new();
-        let mut result_text: Option<String> = None;
-        let mut stop_reason = "end_turn".to_string();
-        let mut input_tokens: u32 = 0;
-        let mut output_tokens: u32 = 0;
-        let mut result_failure = None;
-        // Assistant message snapshots repeat already-seen tool_use blocks; only
-        // surface each tool call once.
-        let mut seen_tool_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
-
-        let mut cancel = req.cancel;
-        if *cancel.borrow() {
-            super::kill_tree(&mut child);
-        }
-
-        loop {
-            tokio::select! {
-                line = lines.next_line() => {
-                    match line {
-                        Ok(Some(line)) => {
-                            if line.trim().is_empty() { continue; }
-                            let Ok(v): Result<Value, _> = serde_json::from_str(&line) else { continue };
-                            match v.get("type").and_then(Value::as_str) {
-                                Some("stream_event") => {
-                                    if let Some(thinking) = partial_thinking_delta(&v) {
-                                        let _ = req.delta_tx.send(ProviderStreamEvent::Thinking(thinking.to_string()));
-                                    }
-                                    if let Some(text) = partial_text_delta(&v) {
-                                        content.push_str(text);
-                                        let _ = req.delta_tx.send(ProviderStreamEvent::Content(text.to_string()));
-                                    }
-                                }
-                                // Claude Code runs its tool loop internally; surface
-                                // its tool calls/results as Alloy pills via the sink.
-                                Some("assistant") => {
-                                    for call in extract_tool_uses(&v) {
-                                        if seen_tool_ids.insert(call.id.clone()) {
-                                            req.tool_sink.on_tool_use(&call);
-                                        }
-                                    }
-                                }
-                                Some("user") => {
-                                    for result in extract_tool_results(&v) {
-                                        req.tool_sink.on_tool_result(&result);
-                                    }
-                                }
-                                Some("result") => {
-                                    if let Some(failure) = result_error(&v) {
-                                        result_failure = Some(failure);
-                                    } else if let Some(t) = v.get("result").and_then(Value::as_str) {
-                                        result_text = Some(t.to_string());
-                                    }
-                                    if let Some(sr) = v.get("stop_reason").and_then(Value::as_str) {
-                                        if !sr.is_empty() { stop_reason = sr.to_string(); }
-                                    }
-                                    if let Some(u) = v.get("usage") {
-                                        input_tokens = u.get("input_tokens").and_then(Value::as_u64).unwrap_or(0) as u32
-                                            + u.get("cache_creation_input_tokens").and_then(Value::as_u64).unwrap_or(0) as u32
-                                            + u.get("cache_read_input_tokens").and_then(Value::as_u64).unwrap_or(0) as u32;
-                                        output_tokens = u.get("output_tokens").and_then(Value::as_u64).unwrap_or(0) as u32;
-                                    }
-                                }
-                                _ => {}
-                            }
-                        }
-                        Ok(None) => break,
-                        Err(e) => { tracing::warn!("claude CLI stdout read error: {}", e); break; }
-                    }
-                }
-                _ = cancel.changed() => {
-                    if *cancel.borrow() {
-                        super::kill_tree(&mut child);
-                        break;
-                    }
-                }
-            }
-        }
-
-        let status = child.wait().await.ok();
-        let cancelled = *cancel.borrow();
-
-        if let Some(error) = result_failure {
-            if error.is::<ClaudeLoginRejected>() {
+        let turn = read_turn(&mut child, &req.delta_tx, req.tool_sink.as_ref(), req.cancel).await;
+        match &turn {
+            Err(error) if error.is::<ClaudeLoginRejected>() => {
                 self.login_rejected.store(true, std::sync::atomic::Ordering::Relaxed);
             }
-            return Err(error);
-        }
-
-        // Final content: prefer the authoritative `result` text; if we never
-        // streamed it (no partials), emit it now so the UI isn't left empty.
-        if content.is_empty() {
-            if let Some(t) = &result_text {
-                if !t.is_empty() {
-                    content = t.clone();
-                    let _ = req.delta_tx.send(ProviderStreamEvent::Content(t.clone()));
-                }
+            Ok(turn) if turn.answered => {
+                self.login_rejected.store(false, std::sync::atomic::Ordering::Relaxed);
             }
+            _ => {}
         }
-
-        if !cancelled && content.is_empty() {
-            let failed = status.map(|s| !s.success()).unwrap_or(true);
-            if failed {
-                let stderr_buf = match stderr_handle {
-                    Some(h) => h.await.unwrap_or_default(),
-                    None => String::new(),
-                };
-                let stderr = stderr_buf.trim();
-                let hint = if stderr.is_empty() {
-                    "no output (is `claude` logged in to a Claude subscription? run `claude` once to log in, or set oauth_token)".to_string()
-                } else {
-                    stderr.to_string()
-                };
-                anyhow::bail!("claude CLI produced no response: {}", hint);
-            }
-        }
-
-        let usage = if input_tokens > 0 || output_tokens > 0 {
-            Some(Usage {
-                input_tokens,
-                output_tokens,
-                response_id: None,
-                cost: None, // subscription billing — no per-token cost shown
-                duration_ms: None,
-                connection_retries: 0,
-            })
-        } else {
-            None
-        };
-
-        if !cancelled && result_text.is_some() {
-            self.login_rejected.store(false, std::sync::atomic::Ordering::Relaxed);
-        }
-        Ok(StreamResult {
-            content,
-            usage,
-            stop_reason,
-            tool_calls: Vec::new(),
-        })
+        Ok(turn?.result)
     }
 
     fn needs_login(&self) -> bool {
@@ -704,6 +560,10 @@ impl Provider for CliClaudeProvider {
         false
     }
 
+    fn tools_over_mcp(&self) -> bool {
+        true
+    }
+
     /// stream-json user messages take Anthropic `document` blocks, so PDFs go
     /// to the model as-is.
     fn supports_pdfs(&self, _model: &str) -> bool {
@@ -714,6 +574,183 @@ impl Provider for CliClaudeProvider {
         Some(MAX_PDF_BYTES)
     }
 }
+
+/// What one `claude -p` run produced.
+pub(crate) struct Turn {
+    pub result: StreamResult,
+    /// Claude Code's session id, from its first event: `--resume` continues it.
+    pub session_id: Option<String>,
+    /// The run ended with an answer: it wasn't stopped and didn't fail.
+    pub answered: bool,
+}
+
+/// Read a running `claude -p --output-format stream-json` to its end: stream
+/// its text and thinking, surface its tool calls, and stop it on cancel. Used
+/// for chat (this provider) and for workspace turns, where the same CLI runs
+/// inside a VM (`crate::workspace`).
+pub(crate) async fn read_turn(
+    child: &mut tokio::process::Child,
+    delta_tx: &tokio::sync::mpsc::UnboundedSender<ProviderStreamEvent>,
+    tool_sink: &dyn super::ToolEventSink,
+    mut cancel: tokio::sync::watch::Receiver<bool>,
+) -> anyhow::Result<Turn> {
+    // Drain stderr concurrently so a chatty child can't deadlock on a full
+    // pipe; collected at the end and surfaced only if the run fails.
+    let stderr_handle = child.stderr.take().map(|mut stderr| {
+        tokio::spawn(async move {
+            let mut buf = String::new();
+            let _ = stderr.read_to_string(&mut buf).await;
+            buf
+        })
+    });
+
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| anyhow::anyhow!("claude CLI produced no stdout"))?;
+    let mut lines = BufReader::new(stdout).lines();
+
+    let mut content = String::new();
+    let mut result_text: Option<String> = None;
+    let mut stop_reason = "end_turn".to_string();
+    let mut input_tokens: u32 = 0;
+    let mut output_tokens: u32 = 0;
+    let mut result_failure = None;
+    // Assistant message snapshots repeat already-seen tool_use blocks; only
+    // surface each tool call once.
+    let mut seen_tool_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut session_id: Option<String> = None;
+
+    if *cancel.borrow() {
+        super::kill_tree(child);
+    }
+
+    loop {
+        tokio::select! {
+            line = lines.next_line() => {
+                match line {
+                    Ok(Some(line)) => {
+                        if line.trim().is_empty() { continue; }
+                        let Ok(v): Result<Value, _> = serde_json::from_str(&line) else { continue };
+                        if session_id.is_none() {
+                            session_id = v.get("session_id").and_then(Value::as_str).map(str::to_string);
+                        }
+                        match v.get("type").and_then(Value::as_str) {
+                            Some("stream_event") => {
+                                if let Some(thinking) = partial_thinking_delta(&v) {
+                                    let _ = delta_tx.send(ProviderStreamEvent::Thinking(thinking.to_string()));
+                                }
+                                if let Some(text) = partial_text_delta(&v) {
+                                    content.push_str(text);
+                                    let _ = delta_tx.send(ProviderStreamEvent::Content(text.to_string()));
+                                }
+                            }
+                            // Claude Code runs its tool loop internally; surface
+                            // its tool calls/results as Alloy pills via the sink.
+                            Some("assistant") => {
+                                for call in extract_tool_uses(&v) {
+                                    if seen_tool_ids.insert(call.id.clone()) {
+                                        tool_sink.on_tool_use(&call);
+                                    }
+                                }
+                            }
+                            Some("user") => {
+                                for result in extract_tool_results(&v) {
+                                    tool_sink.on_tool_result(&result);
+                                }
+                            }
+                            Some("result") => {
+                                if let Some(failure) = result_error(&v) {
+                                    result_failure = Some(failure);
+                                } else if let Some(t) = v.get("result").and_then(Value::as_str) {
+                                    result_text = Some(t.to_string());
+                                }
+                                if let Some(sr) = v.get("stop_reason").and_then(Value::as_str) {
+                                    if !sr.is_empty() { stop_reason = sr.to_string(); }
+                                }
+                                if let Some(u) = v.get("usage") {
+                                    input_tokens = u.get("input_tokens").and_then(Value::as_u64).unwrap_or(0) as u32
+                                        + u.get("cache_creation_input_tokens").and_then(Value::as_u64).unwrap_or(0) as u32
+                                        + u.get("cache_read_input_tokens").and_then(Value::as_u64).unwrap_or(0) as u32;
+                                    output_tokens = u.get("output_tokens").and_then(Value::as_u64).unwrap_or(0) as u32;
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    Ok(None) => break,
+                    Err(e) => { tracing::warn!("claude CLI stdout read error: {}", e); break; }
+                }
+            }
+            _ = cancel.changed() => {
+                if *cancel.borrow() {
+                    super::kill_tree(child);
+                    break;
+                }
+            }
+        }
+    }
+
+    let status = child.wait().await.ok();
+    let cancelled = *cancel.borrow();
+
+    if let Some(error) = result_failure {
+        return Err(error);
+    }
+
+    // Final content: prefer the authoritative `result` text; if we never
+    // streamed it (no partials), emit it now so the UI isn't left empty.
+    if content.is_empty() {
+        if let Some(t) = &result_text {
+            if !t.is_empty() {
+                content = t.clone();
+                let _ = delta_tx.send(ProviderStreamEvent::Content(t.clone()));
+            }
+        }
+    }
+
+    if !cancelled && content.is_empty() {
+        let failed = status.map(|s| !s.success()).unwrap_or(true);
+        if failed {
+            let stderr_buf = match stderr_handle {
+                Some(h) => h.await.unwrap_or_default(),
+                None => String::new(),
+            };
+            let stderr = stderr_buf.trim();
+            let hint = if stderr.is_empty() {
+                "no output (is `claude` logged in to a Claude subscription? run `claude` once to log in, or set oauth_token)".to_string()
+            } else {
+                stderr.to_string()
+            };
+            anyhow::bail!("claude CLI produced no response: {}", hint);
+        }
+    }
+
+    let usage = if input_tokens > 0 || output_tokens > 0 {
+        Some(Usage {
+            input_tokens,
+            output_tokens,
+            response_id: None,
+            cost: None, // subscription billing — no per-token cost shown
+            duration_ms: None,
+            connection_retries: 0,
+        })
+    } else {
+        None
+    };
+
+    Ok(Turn {
+        result: StreamResult {
+            content,
+            usage,
+            stop_reason,
+            tool_calls: Vec::new(),
+        },
+        session_id,
+        answered: !cancelled && result_text.is_some(),
+    })
+}
+
 
 /// The Claude CLI silently drops a large PDF: the turn succeeds and the model
 /// answers as if nothing was attached (no error, nothing on stderr; the request
@@ -816,6 +853,15 @@ fn flatten_conversation(messages: &[ChatMessage]) -> (Option<String>, String, Ve
     };
 
     (system, text, latest_attachments)
+}
+
+/// The `content` of one stream-json user message carrying `messages` (no
+/// system message): their text, flattened as for a chat turn, and the latest
+/// attachments. Used by workspace turns (`crate::workspace`).
+pub(crate) fn message_content(messages: &[ChatMessage]) -> Value {
+    let (_, text, attachments) = flatten_conversation(messages);
+    let attachments = deliverable_attachments(messages, attachments).unwrap_or_default();
+    user_message_content(&text, &attachments)
 }
 
 /// Build the `content` array for a stream-json user message: a text block plus
@@ -1105,6 +1151,27 @@ mod tests {
         let r = extract_tool_results(&arr_form);
         assert_eq!(r[0].content, "line1\nline2");
         assert_eq!(r[0].is_error, Some(true));
+    }
+
+    #[test]
+    fn a_chat_gets_alloys_tools_and_none_of_claude_codes() {
+        let bridge = crate::providers::McpBridge {
+            base_url: "http://127.0.0.1:1".into(),
+            session_id: "s".into(),
+            token: "t".into(),
+        };
+        for mcp in [Some(&bridge), None] {
+            let mut cmd = Command::new("claude");
+            chat_tools(&mut cmd, mcp);
+            let args: Vec<String> = cmd.as_std().get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+            // An allow-list of none, so tools Claude Code adds later stay off.
+            let tools = args.iter().position(|a| a == "--tools").expect("--tools");
+            assert_eq!(args[tools + 1], "", "{args:?}");
+            // And Alloy's tools are listed up front, not behind ToolSearch.
+            let search = cmd.as_std().get_envs().find(|(k, _)| *k == "ENABLE_TOOL_SEARCH");
+            assert_eq!(search.and_then(|(_, v)| v).and_then(|v| v.to_str()), Some("false"));
+            assert_eq!(args.iter().any(|a| a == "mcp__alloy__*"), mcp.is_some(), "{args:?}");
+        }
     }
 
     #[test]

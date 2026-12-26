@@ -1,0 +1,27 @@
+<!doctype html>
+<html>
+<head><title>Demo task page</title></head>
+<body>
+  <p id="count"></p>
+  <p id="api">api pending</p>
+  <a href="#" id="mark">Mark</a>
+  <script>
+    const n = Number(localStorage.getItem('count') || '0');
+    document.getElementById('count').textContent = 'count ' + n;
+    document.getElementById('mark').onclick = (e) => {
+      e.preventDefault();
+      localStorage.setItem('count', String(n + 1));
+      document.getElementById('count').textContent = 'saved ' + (n + 1);
+    };
+    // A page in the Files view must not reach Alloy's API.
+    fetch('/api/fs/readTextFile', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path: 'memory.md' }),
+    }).then(
+      (r) => r.text().then((t) => { document.getElementById('api').textContent = 'api reached: ' + t.slice(0, 20); }),
+      () => { document.getElementById('api').textContent = 'api blocked'; },
+    );
+  </script>
+</body>
+</html>

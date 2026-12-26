@@ -683,6 +683,10 @@ impl Provider for CliAgyProvider {
         false
     }
 
+    fn tools_over_mcp(&self) -> bool {
+        true
+    }
+
     /// ACP `promptCapabilities.image` is true; base64 images are passed in
     /// `session/prompt` content blocks without granting disk access to the vault.
     fn supports_images(&self, _model: &str) -> bool {

@@ -2,7 +2,8 @@ import { open } from '@tauri-apps/plugin-dialog';
 import { readTextFile, writeTextFile, exists, mkdir, readDir, remove, readFile, writeFile, stat } from '@tauri-apps/plugin-fs';
 import { join } from '@tauri-apps/api/path';
 import * as yaml from 'js-yaml';
-import { Conversation, Config, Attachment, ProviderType, formatModelId, NoteInfo, ScheduledTask, TimelineItem } from '../types';
+import { Conversation, Config, Attachment, ProviderType, formatModelId, NoteInfo, OutputInfo, ScheduledTask, TimelineItem } from '../types';
+import { displayName, threadFor } from './vaultFiles';
 import { getApiBase, getAuthHeadersForApi } from './server-streaming';
 import { isSkillFile, noteDisplayName, skillFilename } from '../utils/noteNames';
 
@@ -366,6 +367,11 @@ export class VaultService {
         // the list holds, and a resync rebuilds open conversations from it.
         // Dropping it here silently disarms the model-switch warning.
         private: meta.private,
+        // What marks a thread in the list (the VM badge, a failed run) and
+        // links it back.
+        parentId: meta.parentId,
+        threadStatus: meta.threadStatus,
+        workspace: meta.workspace,
         messages: [],
         messagesLoaded: false,
       });
@@ -408,9 +414,16 @@ export class VaultService {
     return null;
   }
 
-  /** Load all canonical scheduled tasks from tasks/. */
+  /** Load all canonical scheduled tasks from tasks/: from one `GET /api/tasks`,
+   *  each with only its newest result (`messagesTrimmed`), or file by file in
+   *  full from a server that predates the route. */
   async loadTasks(): Promise<ScheduledTask[]> {
     if (!this.vaultPath) return [];
+    const listed = await fetch(`${getApiBase()}/api/tasks`, { headers: getAuthHeadersForApi() }).catch(() => null);
+    if (listed?.ok) {
+      const files = await listed.json() as StartupResponse['tasks'];
+      return this.parseTasks(Object.entries(files).map(([name, { content }]) => [name, content] as const));
+    }
 
     const tasksPath = await join(this.vaultPath, 'tasks');
     if (!(await exists(tasksPath))) return [];
@@ -877,9 +890,25 @@ export class VaultService {
   buildTimeline(
     conversations: Conversation[],
     notes: NoteInfo[],
-    tasks: ScheduledTask[]
+    tasks: ScheduledTask[],
+    outputs: OutputInfo[] = [],
   ): TimelineItem[] {
     const items: TimelineItem[] = [];
+
+    // What VM threads made, each named for its thread and dated by its
+    // newest file, so it rises when the thread makes something new.
+    for (const output of outputs) {
+      const name = output.folder.split('/').pop() || output.folder;
+      const thread = threadFor(name, conversations);
+      items.push({
+        type: 'output',
+        id: output.folder,
+        title: thread?.title || displayName(name, true).title,
+        lastUpdated: output.modified,
+        output,
+        threadId: thread?.id,
+      });
+    }
 
     // Add conversations
     for (const conv of conversations) {

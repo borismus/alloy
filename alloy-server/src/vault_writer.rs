@@ -38,6 +38,9 @@ struct Conversation {
     /// Set once a finished thread's outcome is in its parent.
     #[serde(rename = "threadReported", default, skip_serializing_if = "Option::is_none")]
     thread_reported: Option<bool>,
+    /// A workspace thread's VM settings (see `crate::workspace`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    workspace: Option<Value>,
     #[serde(default)]
     messages: Vec<Value>,
     // Preserve any other fields (memory_version, lastCompactedAt, etc.).
@@ -111,6 +114,7 @@ pub async fn append_assistant_message(vault: &Vault, w: AssistantWrite) -> anyho
     msg.insert(Value::String("role".into()), Value::String("assistant".into()));
     msg.insert(Value::String("timestamp".into()), Value::String(now.clone()));
     msg.insert(Value::String("content".into()), Value::String(w.content));
+    let msg_failed = w.error.is_some();
     if let Some(error) = w.error {
         msg.insert(Value::String("error".into()), Value::String(error));
     }
@@ -140,6 +144,12 @@ pub async fn append_assistant_message(vault: &Vault, w: AssistantWrite) -> anyho
     }
     conversation.messages.push(Value::Mapping(msg));
     conversation.updated = now;
+    // A thread's later turns, the replies in it, say how it stands now. Its
+    // first run is `running` until it ends, and `threads` records how.
+    if conversation.thread_status.as_deref().is_some_and(|status| status != "running") {
+        let status = if msg_failed { "failed" } else { "done" };
+        conversation.thread_status = Some(status.into());
+    }
     // Sticky: a conversation that has held private material keeps holding it,
     // so later ordinary turns must never clear the mark.
     if w.contains_private {
@@ -258,6 +268,7 @@ pub async fn update_title(vault: &Vault, conversation_id: &str, new_title: &str)
 pub enum ProposalKind {
     File { path: String, content: String },
     Thread { title: String, brief: String, model: String },
+    Workspace { title: String, brief: String, model: String, repo: Option<String> },
 }
 
 /// A persisted proposal and the user's decision, if any.
@@ -284,6 +295,14 @@ fn proposal_kind(tool: &Value) -> Option<ProposalKind> {
         }
         let title = field("title").unwrap_or_default().trim().to_string();
         return Some(ProposalKind::Thread { title, brief, model });
+    }
+    if crate::workspace::is_tool(name) {
+        // The model may be left to its default; the result names it.
+        let model = crate::workspace::proposed_model(result)?;
+        let brief = field("brief").filter(|b| !b.trim().is_empty())?;
+        let title = field("title").unwrap_or_default().trim().to_string();
+        let repo = field("repo").map(|r| r.trim().to_string()).filter(|r| !r.is_empty());
+        return Some(ProposalKind::Workspace { title, brief, model, repo });
     }
     let path = proposed_path(tool)?;
     Some(ProposalKind::File { path, content: field("content")? })
@@ -381,6 +400,7 @@ pub struct NewThread<'a> {
     pub private: bool,
     pub message_id: &'a str,
     pub content: &'a str,
+    pub workspace: Option<&'a crate::workspace::WorkspaceHeader>,
 }
 
 /// Create a thread's conversation file. Returns its path.
@@ -402,6 +422,7 @@ pub async fn create_thread_conversation(vault: &Vault, t: NewThread<'_>) -> anyh
         thread_status: Some("running".into()),
         thread_host: Some(t.host.to_string()),
         thread_reported: None,
+        workspace: t.workspace.map(serde_yaml::to_value).transpose()?,
         messages: vec![Value::Mapping(message)],
         extra: Default::default(),
     };
@@ -696,6 +717,52 @@ mod tests {
         append_assistant_message(&vault, write("later", false)).await.unwrap();
         let text = fs::read_to_string(&path).await.unwrap();
         assert!(text.contains("private: true"), "mark was cleared: {text}");
+    }
+
+    /// A thread's first run sets its status when it ends; a reply in it
+    /// afterwards says how it stands now, so a thread that failed once and
+    /// then answered isn't marked failed for good.
+    #[tokio::test]
+    async fn a_reply_in_a_thread_says_how_it_stands_now() {
+        let temp = tempfile::tempdir().unwrap();
+        let conversations = temp.path().join("conversations");
+        fs::create_dir_all(&conversations).await.unwrap();
+        let path = conversations.join("t.yaml");
+        let vault = Vault::new(temp.path().to_path_buf()).unwrap();
+        let status = |text: &str| serde_yaml::from_str::<serde_yaml::Value>(text).unwrap()["threadStatus"].as_str().map(str::to_string);
+        let write = |error: Option<&str>| AssistantWrite {
+            conversation_id: "t".into(),
+            assistant_message_id: "m".into(),
+            content: "c".into(),
+            error: error.map(str::to_string),
+            failure_kind: None,
+            partial_reasoning: None,
+            incomplete_reason: None,
+            usage: None,
+            compacted: None,
+            tool_use: Vec::new(),
+            contains_private: false,
+        };
+        let start = |thread_status: &str| {
+            let header = if thread_status.is_empty() { String::new() } else { format!("threadStatus: {thread_status}\n") };
+            format!("id: t\nmodel: m/x\ncreated: t\nupdated: t\n{header}messages: []\n")
+        };
+
+        fs::write(&path, start("failed")).await.unwrap();
+        append_assistant_message(&vault, write(None)).await.unwrap();
+        assert_eq!(status(&fs::read_to_string(&path).await.unwrap()).as_deref(), Some("done"));
+        append_assistant_message(&vault, write(Some("boom"))).await.unwrap();
+        assert_eq!(status(&fs::read_to_string(&path).await.unwrap()).as_deref(), Some("failed"));
+
+        // The first run's own outcome is the thread runner's to record.
+        fs::write(&path, start("running")).await.unwrap();
+        append_assistant_message(&vault, write(Some("boom"))).await.unwrap();
+        assert_eq!(status(&fs::read_to_string(&path).await.unwrap()).as_deref(), Some("running"));
+
+        // An ordinary conversation gets no status.
+        fs::write(&path, start("")).await.unwrap();
+        append_assistant_message(&vault, write(Some("boom"))).await.unwrap();
+        assert_eq!(status(&fs::read_to_string(&path).await.unwrap()), None);
     }
 
     #[tokio::test]

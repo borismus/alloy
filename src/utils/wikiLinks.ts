@@ -1,4 +1,7 @@
 import React from 'react';
+import { useFileOpener } from '../contexts/FileOpenerContext';
+import { KindIcon } from '../components/FileKindIcon';
+import { fileKind } from '../services/vaultFiles';
 import { Components } from 'react-markdown';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import { isTauri } from '../services/api';
@@ -87,11 +90,39 @@ function lookupConversationTitle(conversationId: string, conversations?: Convers
 }
 
 // Create markdown components with wiki-link handling
+function VaultFileChip({ path, children }: { path: string; children?: React.ReactNode }) {
+  const open = useFileOpener();
+  // A page is what a VM thread made, so it stands out; a folder is "N more".
+  const kind = path.includes('.') ? fileKind(path) : 'folder';
+  const className = `attachment-chip file-chip file-chip--${kind}`;
+  const content = [React.createElement(KindIcon, { key: 'icon', kind }), React.createElement('span', { key: 'name' }, children)];
+  if (!open) return React.createElement('span', { className }, ...content);
+  return React.createElement('a', {
+    href: '#',
+    className,
+    title: `Open ${path}`,
+    onClick: (e: React.MouseEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      open(path);
+    },
+  }, ...content);
+}
+
 export function createMarkdownComponents(callbacks: WikiLinkCallbacks): Components {
   const { onNavigateToNote, onNavigateToConversation, conversations } = callbacks;
 
   return {
     a: ({ href, children }: { href?: string; children?: React.ReactNode }) => {
+      // A vault file a VM thread made (`vault:outputs/...`): a chip that
+      // opens it in the file viewer.
+      if (href?.startsWith('vault:')) {
+        // The markdown parser percent-encodes the link (spaces and all).
+        let path = href.slice('vault:'.length);
+        try { path = decodeURIComponent(path); } catch { /* keep it as written */ }
+        return React.createElement(VaultFileChip, { path }, children);
+      }
+
       // Handle provenance markers (&[[...]]) - these link to conversations with optional message ID.
       // Format: &[[conversationPath^messageId]] or &[[conversationPath^messageId|Label]]
       if (href?.startsWith('provenance:')) {
