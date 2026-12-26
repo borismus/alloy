@@ -4,6 +4,16 @@ All notable changes to Alloy are documented here. The release workflow
 publishes the section matching each version tag (e.g. `## 0.3.2`) as the body
 of the corresponding GitHub release, so add a section here before bumping.
 
+## 0.6.0
+
+- **VM threads.** A model can hand work that needs a computer, such as code, a draft pull request, a small web page or a data job, to Claude Code running in a Linux VM of its own with `spawn_vm_thread`. The VM sees only the thread's workbench, its session and its `outputs/<thread>/` folder. It can't reach your home folder, the rest of your vault, your checkouts or your credentials, and Alloy refuses to start one without real isolation. Each turn runs in a fresh VM, and replying in the thread resumes the same agent session. Given a GitHub repository, the agent works on a branch and opens a draft pull request, and Alloy refuses a repository whose default branch isn't protected. VM threads need macOS 26 on Apple silicon with Apple's `container`; see the README to set them up.
+- **Outputs.** What a VM thread makes shows up in your list as an output, under All and a new Outputs filter. A web page opens in place, in a sandboxed frame that can't reach Alloy, and Open in browser gives it a tab of its own. A page's saved data is kept beside it in your vault.
+- **Effort.** Choose how hard a model thinks from the model picker. Its button shows the level as filled bars, and its last row lists the model's levels, with the default marked, or Auto where the provider has none. Each conversation and scheduled task keeps its own level, and switching models keeps it when the new model has it. This works for Claude Code, Codex, Antigravity, and OpenRouter models that take reasoning. Antigravity's models now appear once each instead of once per level.
+- **Faster on a phone.** Big responses are compressed, math and code highlighting load only when a conversation needs them, and the task list no longer carries old results. Going back to the list on a phone returns to where you were.
+- **Other sites can't use Alloy's API.** Alloy used to answer requests from any website open in a browser on the same machine or Tailscale network. It now accepts them only from the desktop app, its own pages and local dev servers.
+- **Thread status stays current.** A thread that failed once and then answered is no longer marked failed for good, and a failed VM thread gets a "!" in the sidebar.
+- **Clearer tools for Claude Code chats.** The system prompt says what Alloy's tools are for, and chat Claude Code gets none of its own built-in tools.
+
 ## 0.5.15
 
 - **Google AI Pro / Antigravity subscription provider.** Add an `agy` CLI adapter (`kind: cli`, `adapter: agy`) to use your Google AI Pro or Ultra subscription through the Antigravity CLI (`agy`). Models appear live in the picker under the `AGY` badge with streaming, thinking, image attachments, and Alloy's vault-scoped tools over MCP, while native filesystem, shell, and web tools stay disabled.
