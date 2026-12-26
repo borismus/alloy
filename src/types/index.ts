@@ -221,6 +221,9 @@ export interface ScheduledTask {
   history?: TaskAttempt[];
   running?: TaskRun;
   messages: Message[];
+  /** Set on a task from the task list, which carries only its newest
+   *  delivered result; its page loads the whole file (`loadTask`). */
+  messagesTrimmed?: boolean;
 }
 
 export interface Conversation {

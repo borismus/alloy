@@ -187,6 +187,24 @@ describe('startup in one request', () => {
     expect(perFileSkills.getSkill('bad')).toBeUndefined();
   });
 
+  it('reloads tasks in one request, keeping the mark on a trimmed one', async () => {
+    const trimmed = "id: t4\ntitle: Digest\nprompt: p\nschedule: '0 8 * * *'\ncreated: '2026-04-01T00:00:00.000Z'\nmessages:\n- role: assistant\n  content: newest\nmessagesTrimmed: true\n";
+    const listed = { ...startupResponse().tasks, 't4.yaml': { content: trimmed, mtime: 14 } };
+    const fetchMock = stubServer(() => Response.json(startupResponse()));
+    const fallback = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) =>
+      url.endsWith('/api/tasks') ? Response.json(listed) : fallback(url, init));
+    vi.mocked(fs.readTextFile).mockClear();
+
+    const tasks = await vault.loadTasks();
+
+    expect(startupCalls(fetchMock)).toEqual(['/api/tasks']);
+    expect(fs.readTextFile).not.toHaveBeenCalled();
+    expect(tasks.map(t => t.id)).toEqual(['t4', 't2', 't1']);
+    expect(tasks[0].messagesTrimmed).toBe(true);
+    expect(tasks[1].messagesTrimmed).toBeUndefined();
+  });
+
   it('lists each skill folder as a note-like entry, from startup or on its own', async () => {
     stubServer(() => Response.json(startupResponse()));
     const startup = await vault.loadStartup();

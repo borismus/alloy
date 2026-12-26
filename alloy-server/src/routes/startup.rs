@@ -7,6 +7,8 @@
 //! files and returns them raw; the SPA still does all the parsing, so the data
 //! it ends up with is identical to the per-file path (`vault.ts` keeps that
 //! path as the fallback for older servers and for vaults that need setup).
+//! Tasks are the exception: each comes with only its newest delivered result
+//! (`messagesTrimmed`), and a task's page loads the whole file.
 
 use std::path::Path;
 
@@ -63,7 +65,7 @@ async fn read_startup_files(root: &Path) -> Map<String, Value> {
     let (conversations, notes, tasks, skills, memory) = tokio::join!(
         read_headers(&conversations_dir, ".yaml", Some(CONVERSATION_HEADER_BYTES)),
         read_headers(&notes_dir, ".md", Some(0)),
-        read_headers(&tasks_dir, ".yaml", None),
+        crate::routes::tasks::read_task_summaries(&tasks_dir),
         read_skills(&skills_dir),
         read_header(&memory_path),
     );

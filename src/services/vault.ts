@@ -413,9 +413,16 @@ export class VaultService {
     return null;
   }
 
-  /** Load all canonical scheduled tasks from tasks/. */
+  /** Load all canonical scheduled tasks from tasks/: from one `GET /api/tasks`,
+   *  each with only its newest result (`messagesTrimmed`), or file by file in
+   *  full from a server that predates the route. */
   async loadTasks(): Promise<ScheduledTask[]> {
     if (!this.vaultPath) return [];
+    const listed = await fetch(`${getApiBase()}/api/tasks`, { headers: getAuthHeadersForApi() }).catch(() => null);
+    if (listed?.ok) {
+      const files = await listed.json() as StartupResponse['tasks'];
+      return this.parseTasks(Object.entries(files).map(([name, { content }]) => [name, content] as const));
+    }
 
     const tasksPath = await join(this.vaultPath, 'tasks');
     if (!(await exists(tasksPath))) return [];

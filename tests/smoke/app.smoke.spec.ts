@@ -448,6 +448,22 @@ test('a second failed turn does not erase the first', async ({ page }) => {
   await expect(failed).toHaveCount(before + 2);
 });
 
+test('the task list carries only the newest result, and a task page shows them all', async ({ page }) => {
+  // The list's copy leaves the older result out, which keeps startup small...
+  const listed = await (await page.request.get('/api/tasks')).json();
+  const reading = listed['2024-01-11-0900-dd04.yaml'].content as string;
+  expect(reading).toContain('messagesTrimmed: true');
+  expect(reading).toContain('The Bitter Lesson');
+  expect(reading).not.toContain('Attention Is All You Need');
+
+  // ...and opening the task loads the whole file, so its older run still shows
+  // what it delivered.
+  await page.locator('.timeline-item').filter({ hasText: 'Weekly reading pick' }).click();
+  const runs = page.locator('.history-entry .history-summary');
+  await expect(runs.first()).toContainText('The Bitter Lesson');
+  await expect(runs.nth(1)).toContainText('Attention Is All You Need');
+});
+
 test('task model and email controls persist direct changes', async ({ page }) => {
   await page.locator('.timeline-item').filter({ hasText: 'Daily standup prompt' }).click();
   await expect(page.getByRole('button', { name: 'Run now' })).toBeVisible();

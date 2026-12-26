@@ -267,6 +267,17 @@ function AppContent() {
   const selectedTask = selectedItem?.type === 'task'
     ? tasks.find(t => t.id === selectedItem.id) ?? null
     : null;
+  // The task list carries each task's newest result only; its page shows them
+  // all, so an opened task is swapped for the whole file.
+  const trimmedTaskId = selectedTask?.messagesTrimmed ? selectedTask.id : null;
+  useEffect(() => {
+    if (!trimmedTaskId) return;
+    let current = true;
+    void vaultService.loadTask(trimmedTaskId).then(full => {
+      if (current && full) setTasks(prev => prev.map(t => (t.id === full.id ? full : t)));
+    });
+    return () => { current = false; };
+  }, [trimmedTaskId]);
   const selectedNote = selectedItem?.type === 'note' && noteContent !== null
     ? { filename: selectedItem.id, content: noteContent }
     : null;
