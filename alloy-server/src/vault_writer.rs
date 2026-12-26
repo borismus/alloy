@@ -41,6 +41,10 @@ struct Conversation {
     /// A workspace thread's VM settings (see `crate::workspace`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     workspace: Option<Value>,
+    /// The chosen effort level. Before `messages`, so a thread started from
+    /// this conversation finds it in the header (`threads::read_header`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    effort: Option<String>,
     #[serde(default)]
     messages: Vec<Value>,
     // Preserve any other fields (memory_version, lastCompactedAt, etc.).
@@ -267,8 +271,8 @@ pub async fn update_title(vault: &Vault, conversation_id: &str, new_title: &str)
 #[derive(Debug, PartialEq)]
 pub enum ProposalKind {
     File { path: String, content: String },
-    Thread { title: String, brief: String, model: String },
-    Workspace { title: String, brief: String, model: String, repo: Option<String> },
+    Thread { title: String, brief: String, model: String, effort: Option<String> },
+    Workspace { title: String, brief: String, model: String, repo: Option<String>, effort: Option<String> },
 }
 
 /// A persisted proposal and the user's decision, if any.
@@ -285,6 +289,8 @@ fn proposal_kind(tool: &Value) -> Option<ProposalKind> {
     let input = tool.get("input")?;
     let field = |key: &str| input.get(key).and_then(Value::as_str).map(str::to_string);
     let result = tool.get("result").and_then(Value::as_str).unwrap_or("");
+    // The level the model asked for, checked when it was proposed.
+    let effort_field = || field("effort").map(|e| e.trim().to_string()).filter(|e| !e.is_empty());
     if name == "spawn_thread" || name.ends_with("__spawn_thread") {
         // Trimmed as `spawn_thread` trims them, or a model given with a stray
         // space wouldn't match the result that names it.
@@ -294,7 +300,7 @@ fn proposal_kind(tool: &Value) -> Option<ProposalKind> {
             return None;
         }
         let title = field("title").unwrap_or_default().trim().to_string();
-        return Some(ProposalKind::Thread { title, brief, model });
+        return Some(ProposalKind::Thread { title, brief, model, effort: effort_field() });
     }
     if crate::workspace::is_tool(name) {
         // The model may be left to its default; the result names it.
@@ -302,7 +308,7 @@ fn proposal_kind(tool: &Value) -> Option<ProposalKind> {
         let brief = field("brief").filter(|b| !b.trim().is_empty())?;
         let title = field("title").unwrap_or_default().trim().to_string();
         let repo = field("repo").map(|r| r.trim().to_string()).filter(|r| !r.is_empty());
-        return Some(ProposalKind::Workspace { title, brief, model, repo });
+        return Some(ProposalKind::Workspace { title, brief, model, repo, effort: effort_field() });
     }
     let path = proposed_path(tool)?;
     Some(ProposalKind::File { path, content: field("content")? })
@@ -401,6 +407,8 @@ pub struct NewThread<'a> {
     pub message_id: &'a str,
     pub content: &'a str,
     pub workspace: Option<&'a crate::workspace::WorkspaceHeader>,
+    /// The level its first turn runs at, kept for its later turns.
+    pub effort: Option<&'a str>,
 }
 
 /// Create a thread's conversation file. Returns its path.
@@ -423,6 +431,7 @@ pub async fn create_thread_conversation(vault: &Vault, t: NewThread<'_>) -> anyh
         thread_host: Some(t.host.to_string()),
         thread_reported: None,
         workspace: t.workspace.map(serde_yaml::to_value).transpose()?,
+        effort: t.effort.map(str::to_string),
         messages: vec![Value::Mapping(message)],
         extra: Default::default(),
     };
@@ -624,7 +633,7 @@ mod tests {
             dir.path().join("conversations/c1.yaml"),
             "id: c1\nmodel: mlx/q\ncreated: x\nupdated: x\nmessages:\n\
              - id: m1\n  role: assistant\n  content: ok\n  toolUse:\n\
-             \x20 - type: spawn_thread\n    input:\n      title: Research\n      brief: Look into X\n      model: cloud/fav\n    result: \"Proposed a thread on cloud/fav. It has NOT been started.\"\n\
+             \x20 - type: spawn_thread\n    input:\n      title: Research\n      brief: Look into X\n      model: cloud/fav\n      effort: high\n    result: \"Proposed a thread on cloud/fav. It has NOT been started.\"\n\
              \x20 - type: spawn_thread\n    input:\n      title: Local\n      brief: Y\n      model: mlx/q\n    result: Started thread [[conversations/x]] on mlx/q.\n\
              \x20 - type: spawn_thread\n    input:\n      title: \" Spaced \"\n      brief: Z\n      model: \"cloud/fav \"\n    result: \"Proposed a thread on cloud/fav. It has NOT been started.\"\n",
         )
@@ -638,6 +647,8 @@ mod tests {
                 title: "Research".into(),
                 brief: "Look into X".into(),
                 model: "cloud/fav".into(),
+                // Asked for by the model, so approving it keeps it.
+                effort: Some("high".into()),
             }
         );
         // A thread that started straight away is not something to approve.
@@ -645,7 +656,7 @@ mod tests {
         // spawn_thread trims the model it names in its result; so does the reader.
         assert_eq!(
             read_proposal(&vault, "c1", "m1", 2).await.unwrap().kind,
-            ProposalKind::Thread { title: "Spaced".into(), brief: "Z".into(), model: "cloud/fav".into() }
+            ProposalKind::Thread { title: "Spaced".into(), brief: "Z".into(), model: "cloud/fav".into(), effort: None }
         );
 
         record_proposal_decision(&vault, "c1", "m1", 0, "accepted").await.unwrap();

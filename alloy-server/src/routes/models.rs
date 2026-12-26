@@ -297,6 +297,25 @@ impl ModelCache {
         effort_for(&self.models_for_provider(provider).await, key, requested)
     }
 
+    /// The effort levels `key` takes, lowest first, discovering its provider
+    /// first if needed. Empty for a model without them or one not listed.
+    pub async fn efforts_or_discover(&self, key: &str, config: &Config) -> Vec<String> {
+        let Some(provider) = config
+            .providers
+            .iter()
+            .filter(|provider| key.starts_with(&format!("{}/", provider.id)))
+            .max_by_key(|provider| provider.id.len())
+        else {
+            return Vec::new();
+        };
+        self.models_for_provider(provider)
+            .await
+            .into_iter()
+            .find(|model| model.key == key)
+            .map(|model| model.efforts)
+            .unwrap_or_default()
+    }
+
     /// Synchronous lookup over already-discovered models.
     pub fn context_window_for(&self, key: &str) -> Option<u64> {
         find_model(&self.cached_models(), key).and_then(|model| model.context_window)

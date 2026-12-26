@@ -100,7 +100,7 @@ async fn decide(State(state): State<AppState>, Json(d): Json<Decision>) -> impl 
             }
             ("accepted", path)
         }
-        (true, ProposalKind::Thread { title, brief, model }) => {
+        (true, ProposalKind::Thread { title, brief, model, effort }) => {
             // The user approved exactly this brief going to this cloud model.
             // A refusal (three threads already running) leaves the proposal
             // open, so it can be accepted again once one finishes.
@@ -112,13 +112,14 @@ async fn decide(State(state): State<AppState>, Json(d): Json<Decision>) -> impl 
                 cloud_trust_only: true,
                 private: false,
                 workspace: None,
+                effort,
             };
             if let Err(e) = state.threads.spawn(spec).await {
                 return error(StatusCode::CONFLICT, e);
             }
             ("accepted", format!("Thread \"{title}\""))
         }
-        (true, ProposalKind::Workspace { title, brief, model, repo }) => {
+        (true, ProposalKind::Workspace { title, brief, model, repo, effort }) => {
             // The user approved this brief, for this agent in a VM, with push
             // access to this repository.
             if let Some(repo) = repo.as_deref().filter(|r| !crate::workspace::valid_repo(r)) {
@@ -132,6 +133,7 @@ async fn decide(State(state): State<AppState>, Json(d): Json<Decision>) -> impl 
                 cloud_trust_only: true,
                 private: false,
                 workspace: Some(crate::workspace::WorkspaceHeader { agent: "claude".into(), repo }),
+                effort,
             };
             if let Err(e) = state.threads.spawn(spec).await {
                 return error(StatusCode::CONFLICT, e);

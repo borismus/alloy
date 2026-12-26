@@ -96,6 +96,9 @@ fn def(
 
 /// All built-in tools. Mirrors `BUILTIN_TOOLS` in
 /// [src/types/tools.ts](src/types/tools.ts) exactly.
+/// `effort`, as `spawn_thread` and `spawn_vm_thread` take it.
+const EFFORT_PARAM: &str = "Optional effort level for the thread's model, one of the levels its provider names, such as low, medium, high, xhigh or max. Pass it when the user asks for one, or when the work plainly calls for much more or less effort than this conversation's. Omit it to keep this conversation's level.";
+
 pub fn builtin_tools() -> Vec<ToolDefinition> {
     vec![
         def(
@@ -193,6 +196,7 @@ pub fn builtin_tools() -> Vec<ToolDefinition> {
                 ("title", "string", "Short human-readable title for the thread, shown in the conversation list"),
                 ("brief", "string", "The thread's first message: the complete task, with all the context it needs"),
                 ("model", "string", "Optional provider/model id: this conversation's model (the default), the default model, or one of the user's favorited models"),
+                ("effort", "string", EFFORT_PARAM),
             ],
             &["title", "brief"],
         ),
@@ -204,6 +208,7 @@ pub fn builtin_tools() -> Vec<ToolDefinition> {
                 ("brief", "string", "The agent's first message: the complete work, with all the context it needs"),
                 ("repo", "string", "Optional GitHub repository as owner/name, for work that ends in a pull request"),
                 ("model", "string", "Optional Claude model id for the agent"),
+                ("effort", "string", EFFORT_PARAM),
             ],
             &["title", "brief"],
         ),

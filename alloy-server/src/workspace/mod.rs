@@ -497,6 +497,10 @@ impl WorkspaceProvider {
         argv.push("--append-system-prompt".into());
         let memory = std::fs::read_to_string(self.vault.root().join("memory.md")).ok();
         argv.push(system_prompt(self.header.repo.as_deref(), memory.as_deref()));
+        if let Some(effort) = &req.effort {
+            argv.push("--effort".into());
+            argv.push(effort.clone());
+        }
         if let Some(session) = &session {
             argv.push("--resume".into());
             argv.push(session.clone());
@@ -720,6 +724,7 @@ pub async fn execute_tool(registry: &Arc<ToolRegistry>, ctx: &ToolContext, input
             "A VM thread runs Claude Code, and no Claude model is available: make one the default or a favorite.",
         )?,
     };
+    let effort = caller.runtime.check_effort(&model, input_string(input, "effort")).await?;
     if ctx.model_is_local {
         return Ok(format!(
             "{} It has NOT been started: the brief would go from this local conversation to a \
@@ -743,6 +748,7 @@ pub async fn execute_tool(registry: &Arc<ToolRegistry>, ctx: &ToolContext, input
             cloud_trust_only: true,
             private: ctx.read_private_this_turn(),
             workspace: Some(WorkspaceHeader { agent: "claude".into(), repo }),
+            effort,
         })
         .await?;
     Ok(format!(
