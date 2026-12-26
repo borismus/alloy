@@ -309,14 +309,14 @@ impl Harness {
     }
 
     /// `outputs/<the thread's conversation file name>`.
+    /// The thread's results folder, as it named it on its first turn. Not
+    /// the conversation's file name now: the title can rename that file
+    /// after the folder was named, and the folder keeps its name.
     fn output_dir(&self, id: &str) -> String {
-        for entry in std::fs::read_dir(self.dir.path().join("vault/conversations")).unwrap() {
-            let name = entry.unwrap().file_name().to_string_lossy().to_string();
-            if name.starts_with(&format!("{id}-")) {
-                return format!("outputs/{}", name.trim_end_matches(".yaml"));
-            }
-        }
-        panic!("no conversation {id}");
+        let remembered = self.dir.path().join("workspaces").join(id).join("output");
+        let dir = std::fs::read_to_string(&remembered).expect("the thread names its output folder");
+        assert!(dir.starts_with(&format!("outputs/{id}")), "{dir}");
+        dir.trim().to_string()
     }
 
     fn claude_runs(&self) -> Vec<Exec> {
