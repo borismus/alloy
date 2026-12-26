@@ -24,6 +24,7 @@ import { NoteViewer } from './components/NoteViewer';
 import { OutputView } from './components/OutputView';
 import { loadOutputs, outputFolderOf, threadFor } from './services/vaultFiles';
 import { isVmThread } from './utils/vmThread';
+import { effortAfterSwitch, resolveModelChoice, withEffort } from './utils/effort';
 import { FileOpenerContext } from './contexts/FileOpenerContext';
 import { FindInConversation, FindInConversationHandle } from './components/FindInConversation';
 // MobileNewConversation removed - ChatInterface handles both new and existing conversations
@@ -1191,15 +1192,28 @@ function AppContent() {
         timestamp: new Date().toISOString(),
         content: `Switched to ${modelKey}`,
       };
-      const updatedConversation: Conversation = {
+      // The effort carries over when the new model has it; else its default.
+      const chosen = currentConversation.effort
+        ?? resolveModelChoice(currentConversation.model, availableModels).effort;
+      const effort = effortAfterSwitch(chosen, availableModels.find(m => m.key === modelKey));
+      const updatedConversation: Conversation = withEffort({
         ...currentConversation,
         model: modelKey,
         messages: [...currentConversation.messages, logMessage],
-      };
+      }, effort);
       // Update draft or conversation in list
       setDraftConversation(prev => prev?.id === updatedConversation.id ? updatedConversation : prev);
       setConversations(prev => prev.map(c => c.id === updatedConversation.id ? updatedConversation : c));
     }
+  };
+
+  // Effort is the conversation's own setting; the next turn runs at it. The
+  // model key comes too, as an older Antigravity key resolves to its family.
+  const handleEffortChange = (effort: string | undefined, modelKey: string) => {
+    if (!currentConversation) return;
+    const updatedConversation = withEffort({ ...currentConversation, model: modelKey }, effort);
+    setDraftConversation(prev => prev?.id === updatedConversation.id ? updatedConversation : prev);
+    setConversations(prev => prev.map(c => c.id === updatedConversation.id ? updatedConversation : c));
   };
 
   const handleModelChange = (modelKey: string) => {
@@ -1571,6 +1585,7 @@ function AppContent() {
                 loadImageAsBase64={handleLoadImageAsBase64}
                 hasProvider={hasProvider}
                 onModelChange={handleModelChange}
+                onEffortChange={handleEffortChange}
                 availableModels={availableModels}
                 favoriteModels={config?.favoriteModels}
                 onToggleFavorite={handleToggleFavorite}
@@ -1679,6 +1694,7 @@ function AppContent() {
             loadImageAsBase64={handleLoadImageAsBase64}
             hasProvider={hasProvider}
             onModelChange={handleModelChange}
+            onEffortChange={handleEffortChange}
             availableModels={availableModels}
             favoriteModels={config?.favoriteModels}
             onToggleFavorite={handleToggleFavorite}

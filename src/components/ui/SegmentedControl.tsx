@@ -4,6 +4,8 @@ import styles from './SegmentedControl.module.css';
 export interface SegmentOption {
   id: string;
   label: string;
+  /** Marks one option with a dot, as the model picker marks a default effort. */
+  marked?: boolean;
 }
 
 export interface SegmentedControlProps {
@@ -32,8 +34,14 @@ export function SegmentedControl({ options, value, onChange, ...props }: Segment
       }}
     >
       {options.map((option) => (
-        <ToggleButton key={option.id} id={option.id} className={styles.segment}>
+        <ToggleButton
+          key={option.id}
+          id={option.id}
+          className={styles.segment}
+          aria-label={option.marked ? `${option.label} (default)` : undefined}
+        >
           {option.label}
+          {option.marked && <span className={styles.mark} aria-hidden="true" />}
         </ToggleButton>
       ))}
     </ToggleButtonGroup>

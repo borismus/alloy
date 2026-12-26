@@ -331,6 +331,52 @@ test('model picker does not raise the keyboard on open (mobile)', async ({ page 
   }
 });
 
+test('a chosen effort shows on the picker and goes out with the turn', async ({ page }) => {
+  const baseConfig = await (await page.request.get('/api/config')).json();
+  await page.route('**/api/config', route => route.fulfill({
+    status: 200,
+    contentType: 'application/json',
+    body: JSON.stringify({ ...baseConfig, defaultModel: 'agy-cli/gemini-4-neon', favoriteModels: [] }),
+  }));
+  await page.route('**/api/models', route => route.fulfill({
+    status: 200,
+    contentType: 'application/json',
+    body: JSON.stringify([{
+      key: 'agy-cli/gemini-4-neon', name: 'Gemini Neon', provider: 'agy-cli',
+      efforts: ['low', 'medium', 'high', 'xhigh'], defaultEffort: 'high',
+    }]),
+  }));
+  await page.evaluate(() => localStorage.removeItem('alloy.selectedItem'));
+  await page.reload();
+  await expect(page.locator('.timeline-item').first()).toBeVisible();
+  await page.getByRole('button', { name: 'New conversation' }).click();
+
+  const picker = page.locator('.model-selector-container button[aria-label^="Model:"]');
+  await expect(picker).toHaveAttribute('aria-label', 'Model: Gemini Neon, High effort');
+  await picker.click();
+  const effort = page.getByRole('region', { name: 'Effort' });
+  await effort.getByRole('radio', { name: 'XHigh' }).click();
+  await expect(effort).toHaveCount(0);
+  await expect(picker).toHaveAttribute('aria-label', 'Model: Gemini Neon, XHigh effort');
+
+  // Stop before any provider call; the request is what matters.
+  await page.route('**/api/stream/start', route => route.fulfill({
+    status: 503,
+    contentType: 'application/json',
+    body: JSON.stringify({ error: 'intentional effort smoke response' }),
+  }));
+  const startRequest = page.waitForRequest(request => request.url().endsWith('/api/stream/start'));
+  const textarea = page.locator('.input-row textarea');
+  await textarea.fill('Effort smoke');
+  await page.getByRole('button', { name: 'Send message' }).click();
+  const body = (await startRequest).postDataJSON();
+  expect(body.model).toBe('agy-cli/gemini-4-neon');
+  expect(body.effort).toBe('xhigh');
+  // The stubbed 503 came back (the prompt returns to the composer), so no
+  // request outlived the stub and reached the real backend.
+  await expect(textarea).toHaveValue('Effort smoke');
+});
+
 test('restores the open conversation after the tab session ends', async ({ page }) => {
   // Regression: the selection lived in sessionStorage, which is discarded when
   // the tab session ends — exactly what iOS does to a backgrounded tab and what

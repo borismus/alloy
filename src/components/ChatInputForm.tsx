@@ -31,6 +31,9 @@ interface ChatInputFormProps {
   isStreaming: boolean;
   model: string;
   onModelChange: (modelKey: string) => void;
+  /** The chosen effort, and how to change it (see ModelSelector). */
+  effort?: string;
+  onEffortChange?: (effort: string | undefined, modelKey: string) => void;
   availableModels: ModelInfo[];
   favoriteModels?: string[];
   defaultModel?: string;
@@ -57,6 +60,8 @@ export const ChatInputForm = React.memo(forwardRef<ChatInputFormHandle, ChatInpu
   isStreaming,
   model,
   onModelChange,
+  effort,
+  onEffortChange,
   availableModels,
   favoriteModels,
   defaultModel,
@@ -428,6 +433,8 @@ export const ChatInputForm = React.memo(forwardRef<ChatInputFormHandle, ChatInpu
           <ModelSelector
             value={model}
             onChange={onModelChange}
+            effort={effort}
+            onEffortChange={onEffortChange}
             disabled={false}
             models={availableModels}
             favoriteModels={favoriteModels}

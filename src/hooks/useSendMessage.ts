@@ -134,6 +134,7 @@ export function useSendMessage(deps: UseSendMessageDeps) {
         isFirstMessage,
         content,
         {
+          effort: currentConversation.effort,
           onChunk,
           onThinkingState: (thinking, elapsedMs, durationMs) =>
             setStreamingThinkingState(convId, thinking, elapsedMs, durationMs),

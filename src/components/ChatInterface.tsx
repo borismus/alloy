@@ -146,6 +146,8 @@ interface ChatInterfaceProps {
   loadImageAsBase64: (relativePath: string) => Promise<{ base64: string; mimeType: string }>;
   hasProvider: boolean;
   onModelChange: (modelKey: string) => void;  // Format: "provider/model-id"
+  /** Choose this conversation's effort (see ModelSelector). */
+  onEffortChange?: (effort: string | undefined, modelKey: string) => void;
   availableModels: ModelInfo[];
   /** Resolved server compaction settings, for the context-usage chip. */
   compaction?: { enabled: boolean; triggerTokens: number };
@@ -199,6 +201,7 @@ export const ChatInterface = forwardRef<ChatInterfaceHandle, ChatInterfaceProps>
   loadImageAsBase64,
   hasProvider,
   onModelChange,
+  onEffortChange,
   availableModels,
   compaction,
   favoriteModels,
@@ -892,6 +895,8 @@ export const ChatInterface = forwardRef<ChatInterfaceHandle, ChatInterfaceProps>
         isStreaming={isStreaming}
         model={conversation?.model || ''}
         onModelChange={onModelChange}
+        effort={conversation?.effort}
+        onEffortChange={onEffortChange}
         availableModels={pickerModels}
         placeholder={vm ? 'Reply to the agent…' : undefined}
         favoriteModels={favoriteModels}

@@ -56,6 +56,8 @@ export interface ServerStreamResult {
 }
 
 export interface ServerStreamOptions {
+  /** The conversation's chosen effort; the server checks it against the model. */
+  effort?: string;
   onChunk?: (text: string) => void;
   onThinkingState?: (content: string, elapsedMs: number, durationMs?: number) => void;
   onThinking?: (text: string) => void;
@@ -137,6 +139,7 @@ export async function executeViaServer(
       conversationId,
       assistantMessageId,
       model,
+      ...(options.effort ? { effort: options.effort } : {}),
       messages: serverMessages,
       systemPrompt,
       isFirstMessage,

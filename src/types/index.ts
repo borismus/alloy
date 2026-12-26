@@ -157,6 +157,12 @@ export interface ModelInfo {
   // Largest PDF the provider is known to deliver, when it drops larger ones
   // silently (the Claude CLI). Absent means no known limit.
   maxPdfBytes?: number;
+  // Effort levels the model takes, lowest first, as its provider names them
+  // ("low", "xhigh"). Absent when it has no effort setting.
+  efforts?: string[];
+  // The level used when none is chosen. Absent with efforts means Auto: no
+  // effort is sent and the provider decides. See utils/effort.ts.
+  defaultEffort?: string;
 }
 
 export interface TaskSchedule {
@@ -207,6 +213,8 @@ export interface ScheduledTask {
   updated: string;
   title: string;
   model: string;
+  /** The effort level chosen for the task's model; unset uses its default. */
+  effort?: string;
   enabled: boolean;
   /** When true, delivered results and failure alerts (1st, 3rd, 7th failure in a row) are emailed via services.email (Resend). */
   email?: boolean;
@@ -231,6 +239,8 @@ export interface Conversation {
   created: string;
   updated: string;
   model: string;  // Format: "provider/model-id" (e.g., "anthropic/claude-sonnet-4-5-20250929")
+  /** The effort level chosen for this conversation; unset uses the model's default. */
+  effort?: string;
   title?: string;
   memory_version?: number;
   /**
