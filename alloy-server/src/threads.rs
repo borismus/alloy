@@ -98,6 +98,10 @@ pub struct ThreadSpec {
     pub private: bool,
     /// Run it as a workspace, in a VM (`crate::workspace`).
     pub workspace: Option<crate::workspace::WorkspaceHeader>,
+    /// The level the spawning model asked for, already checked
+    /// (`ThreadRuntime::check_effort`). Without one the thread takes its
+    /// parent's level, if its own model has it, else the model's default.
+    pub effort: Option<String>,
 }
 
 /// A thread that has started.
@@ -184,6 +188,20 @@ impl ThreadRuntime {
         started
     }
 
+    /// `effort` as a spawn tool's argument: `None` when it's left out, or an
+    /// error naming `model`'s levels when it isn't one of them.
+    pub async fn check_effort(&self, model: &str, effort: Option<&str>) -> Result<Option<String>, String> {
+        let Some(effort) = effort.map(str::trim).filter(|e| !e.is_empty()) else { return Ok(None) };
+        let levels = self.model_cache.efforts_or_discover(model, &self.live.snapshot().config).await;
+        if levels.iter().any(|level| level == effort) {
+            Ok(Some(effort.to_string()))
+        } else if levels.is_empty() {
+            Err(format!("{model} has no effort levels: leave effort out."))
+        } else {
+            Err(format!("{effort} isn't an effort level of {model}. Use one of: {}.", levels.join(", ")))
+        }
+    }
+
     async fn start(self: &Arc<Self>, id: &str, spec: ThreadSpec) -> Result<Started, String> {
         let parent_file = vault_writer::find_conversation_file(&self.vault, &spec.parent_id)
             .await
@@ -200,6 +218,12 @@ impl ThreadRuntime {
         };
         let private = spec.private
             || crate::tools::conversation_privacy::is_marked_private(&parent_file);
+        // The app saves the parent, with its effort, before its turn starts.
+        let requested = spec.effort.clone().or_else(|| read_header(&parent_file).and_then(|h| h.effort));
+        let effort = self
+            .model_cache
+            .effort_for_or_discover(&spec.model, requested.as_deref(), &snapshot.config)
+            .await;
 
         let message_id = new_message_id();
         let content = format!(
@@ -218,6 +242,7 @@ impl ThreadRuntime {
                 message_id: &message_id,
                 content: &content,
                 workspace: spec.workspace.as_ref(),
+                effort: effort.as_deref(),
             },
         )
         .await
@@ -229,8 +254,7 @@ impl ThreadRuntime {
             conversation_id: id.to_string(),
             assistant_message_id: Some(new_message_id()),
             model: spec.model.clone(),
-            // A thread runs at its model's own default effort.
-            effort: None,
+            effort,
             messages: vec![WireMessage {
                 id: Some(message_id),
                 role: "user".into(),
@@ -569,6 +593,8 @@ pub(crate) struct Header {
     #[serde(rename = "threadReported")]
     thread_reported: Option<bool>,
     pub workspace: Option<crate::workspace::WorkspaceHeader>,
+    /// The conversation's chosen effort level.
+    pub effort: Option<String>,
 }
 
 /// A conversation's metadata, from the block before `messages:`.
@@ -676,6 +702,8 @@ pub async fn execute_tool(
         ));
     }
 
+    let effort = caller.runtime.check_effort(&model, input_string(input, "effort")).await?;
+
     let parent_is_local = ctx.model_is_local;
     let thread_is_local = crate::local::model_is_local(&registry.config, &model);
     if parent_is_local && !thread_is_local {
@@ -698,6 +726,7 @@ pub async fn execute_tool(
             cloud_trust_only: !parent_is_local,
             private: ctx.read_private_this_turn(),
             workspace: None,
+            effort,
         })
         .await?;
     Ok(format!(
@@ -735,11 +764,14 @@ mod tests {
         offered: Arc<Mutex<Vec<String>>>,
         /// Everything the first request sent, system prompt included.
         sent: Arc<Mutex<String>>,
+        /// The effort each request ran at, in order.
+        efforts: Arc<Mutex<Vec<Option<String>>>>,
     }
 
     #[async_trait]
     impl Provider for ScriptedProvider {
         async fn stream(&self, mut req: StreamRequest) -> anyhow::Result<StreamResult> {
+            self.efforts.lock().unwrap().push(req.effort.clone());
             {
                 let mut offered = self.offered.lock().unwrap();
                 if offered.is_empty() {
@@ -789,6 +821,7 @@ mod tests {
         tools: Arc<ToolRegistry>,
         offered: Arc<Mutex<Vec<String>>>,
         sent: Arc<Mutex<String>>,
+        efforts: Arc<Mutex<Vec<Option<String>>>>,
     }
 
     const HOST: &str = "this-host";
@@ -814,10 +847,12 @@ mod tests {
 
         let offered = Arc::new(Mutex::new(Vec::new()));
         let sent = Arc::new(Mutex::new(String::new()));
+        let efforts = Arc::new(Mutex::new(Vec::new()));
         let provider: crate::providers::ProviderArc = Arc::new(ScriptedProvider {
             script,
             offered: offered.clone(),
             sent: sent.clone(),
+            efforts: efforts.clone(),
         });
         let providers = ProviderRegistry::from_test_providers(&[
             ("cloud", provider.clone()),
@@ -868,7 +903,7 @@ mod tests {
             unsettled: AtomicUsize::new(0),
             timeout,
         };
-        Harness { dir, runtime: Arc::new(runtime), tools, offered, sent }
+        Harness { dir, runtime: Arc::new(runtime), tools, offered, sent, efforts }
     }
 
     impl Harness {
@@ -937,6 +972,71 @@ mod tests {
         assert_ne!(result.is_error, Some(true), "{}", result.content);
         let link = result.content.split("[[conversations/").nth(1).unwrap();
         link.split('-').take(5).collect::<Vec<_>>().join("-")
+    }
+
+    /// `key` with `efforts` and `default`, as discovery lists it.
+    fn leveled(key: &str, efforts: &[&str], default: Option<&str>) -> crate::routes::models::ModelInfo {
+        crate::routes::models::ModelInfo {
+            key: key.into(),
+            name: key.into(),
+            provider: None,
+            local: false,
+            supports_images: None,
+            supports_pdfs: false,
+            max_pdf_bytes: None,
+            context_window: None,
+            context_window_source: None,
+            input_per_1m: None,
+            output_per_1m: None,
+            efforts: efforts.iter().map(|e| e.to_string()).collect(),
+            default_effort: default.map(str::to_string),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_thread_runs_at_the_level_asked_for_else_its_parents_else_its_default() {
+        let h = harness(Script::Answer("done"), TIMEOUT);
+        h.runtime.model_cache.set_provider(
+            "cloud",
+            vec![
+                // Auto where nothing is chosen, as Claude Code.
+                leveled("cloud/model", &["low", "medium", "high"], None),
+                leveled("cloud/favorite", &["low", "high"], Some("low")),
+            ],
+            Duration::from_secs(3600),
+        );
+        // The parent was saved at Medium before its turn started.
+        let parent = h.dir.path().join("conversations/parent-planning.yaml");
+        let text = std::fs::read_to_string(&parent).unwrap();
+        std::fs::write(&parent, text.replace("model: cloud/model\n", "model: cloud/model\neffort: medium\n")).unwrap();
+        let ctx = h.ctx("cloud/model", false);
+        let start = |input: Value| async { started_id(&h.call(&ctx, input).await) };
+
+        let id = start(json!({ "title": "Same model", "brief": "Go" })).await;
+        h.settle().await;
+        assert_eq!(h.conversation(&id)["effort"].as_str(), Some("medium"), "the parent's level");
+
+        let id = start(json!({ "title": "Asked for", "brief": "Go", "effort": "high" })).await;
+        h.settle().await;
+        assert_eq!(h.conversation(&id)["effort"].as_str(), Some("high"), "the level asked for");
+
+        // The favorite has no Medium: its own default.
+        let id = start(json!({ "title": "Other model", "brief": "Go", "model": "cloud/favorite" })).await;
+        h.settle().await;
+        assert_eq!(h.conversation(&id)["effort"].as_str(), Some("low"), "the model's default");
+
+        // Each first turn ran at the level its file keeps.
+        let ran = h.efforts.lock().unwrap().clone();
+        assert_eq!(ran, vec![Some("medium".into()), Some("high".into()), Some("low".into())]);
+
+        // A level the model doesn't have starts nothing and says what it has.
+        let wrong = h.call(&ctx, json!({ "title": "Wrong", "brief": "Go", "effort": "ultra" })).await;
+        assert_eq!(wrong.is_error, Some(true));
+        assert!(wrong.content.contains("Use one of: low, medium, high."), "{}", wrong.content);
+        let none = h.call(&ctx, json!({ "title": "None", "brief": "Go", "model": "mlx/q", "effort": "high" })).await;
+        assert_eq!(none.is_error, Some(true));
+        assert!(none.content.contains("mlx/q has no effort levels"), "{}", none.content);
+        assert_eq!(h.thread_ids().len(), 3);
     }
 
     #[tokio::test]
@@ -1179,6 +1279,7 @@ mod tests {
             cloud_trust_only: true,
             private: false,
             workspace: None,
+            effort: None,
         };
         let cloud = h.runtime.spawn(spec("cloud/favorite")).await.unwrap();
         h.settle().await;

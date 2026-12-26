@@ -194,6 +194,17 @@ const getAssistantName = (model: string): string => {
   }
 };
 
+/**
+ * Whether the user is typing in a field other than the composer. At launch the
+ * new conversation appears a moment after the list, and taking focus then
+ * moved what was being typed into the sidebar search over to the composer.
+ */
+function typingElsewhere(): boolean {
+  const active = document.activeElement;
+  if (active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement) return true;
+  return active instanceof HTMLElement && active.isContentEditable;
+}
+
 export const ChatInterface = forwardRef<ChatInterfaceHandle, ChatInterfaceProps>(({
   conversation,
   onSendMessage,
@@ -500,7 +511,7 @@ export const ChatInterface = forwardRef<ChatInterfaceHandle, ChatInterfaceProps>
   });
 
   useEffect(() => {
-    if (conversation && conversation.messages.length === 0) {
+    if (conversation && conversation.messages.length === 0 && !typingElsewhere()) {
       chatInputRef.current?.focus();
     }
   }, [conversation?.id]);

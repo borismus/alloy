@@ -279,6 +279,9 @@ chosen one as filled bars, and the picker's last row lets you change it. A dot
 marks the model's default; Claude Code names none, so its unset level is
 **Auto** and Alloy sends no effort. Each conversation and scheduled task keeps
 its own level, and switching models keeps it when the new model has it.
+A thread or VM thread starts at the level its model asked for, else at its
+chat's level when the thread's model has it, else at the model's default;
+replies in it use the level its own picker shows.
 Claude Code gets `--effort`, Codex its turn's effort, Antigravity the matching
 model variant, and OpenRouter `reasoning.effort`. Local models have none.
 

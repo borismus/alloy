@@ -236,6 +236,7 @@ impl Harness {
                 cloud_trust_only: true,
                 private: false,
                 workspace: Some(WorkspaceHeader { agent: "claude".into(), repo: repo.map(str::to_string) }),
+                effort: None,
             })
             .await
             .unwrap();
@@ -682,6 +683,30 @@ async fn without_a_vm_a_workspace_refuses_to_run() {
     // Nothing ran anywhere: not in a VM, and not on this machine (the host
     // provider panics if called).
     assert!(h.sandbox.log.lock().unwrap().execs.is_empty());
+}
+
+/// The level a turn was asked to run at reaches Claude Code in the VM; Auto
+/// passes none, so Claude Code decides.
+#[tokio::test]
+async fn a_vm_turn_runs_at_its_effort_and_auto_passes_none() {
+    let h = harness(true, Agent::Answers, true);
+    for effort in [Some("high"), None] {
+        let provider = WorkspaceProvider {
+            vault: h.tools.vault.clone(),
+            sandbox: h.sandbox.clone(),
+            config: h.tools.config.clone(),
+            conversation_id: "c".into(),
+            header: WorkspaceHeader { agent: "claude".into(), repo: None },
+            turn_limit: TURN_LIMIT,
+        };
+        let (mut req, _cancel) = request();
+        req.effort = effort.map(str::to_string);
+        provider.stream(req).await.unwrap();
+    }
+    let runs = h.claude_runs();
+    let effort = |run: &Exec| run.argv.iter().position(|a| a == "--effort").map(|i| run.argv[i + 1].clone());
+    assert_eq!(effort(&runs[0]).as_deref(), Some("high"), "{:?}", runs[0].argv);
+    assert_eq!(effort(&runs[1]), None, "{:?}", runs[1].argv);
 }
 
 #[tokio::test]
