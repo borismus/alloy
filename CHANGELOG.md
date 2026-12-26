@@ -4,6 +4,11 @@ All notable changes to Alloy are documented here. The release workflow
 publishes the section matching each version tag (e.g. `## 0.3.2`) as the body
 of the corresponding GitHub release, so add a section here before bumping.
 
+## 0.6.1
+
+- **Effort for threads and VM threads.** A thread starts at the effort the model asks for, otherwise at its chat's level when the thread's model has it, otherwise at that model's default. The level is saved on the thread, so its picker shows it and replies keep it. Replies in a VM thread now really run at the level its picker shows: before, Claude Code in the VM ignored it.
+- **Typing in search right after launch stays in search.** The new conversation no longer takes focus from a field you're already typing in.
+
 ## 0.6.0
 
 - **VM threads.** A model can hand work that needs a computer, such as code, a draft pull request, a small web page or a data job, to Claude Code running in a Linux VM of its own with `spawn_vm_thread`. The VM sees only the thread's workbench, its session and its `outputs/<thread>/` folder. It can't reach your home folder, the rest of your vault, your checkouts or your credentials, and Alloy refuses to start one without real isolation. Each turn runs in a fresh VM, and replying in the thread resumes the same agent session. Given a GitHub repository, the agent works on a branch and opens a draft pull request, and Alloy refuses a repository whose default branch isn't protected. VM threads need macOS 26 on Apple silicon with Apple's `container`; see the README to set them up.
