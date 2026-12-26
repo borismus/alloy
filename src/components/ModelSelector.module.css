@@ -41,6 +41,25 @@
   white-space: nowrap;
 }
 
+/* Effort at a glance: filled bars up to the level, pale ones after it. */
+.meter {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.meterBar {
+  width: 5px;
+  height: 14px;
+  background: var(--color-surface-pressed);
+  border-radius: 2px; /* ds-allow: a bar's corners, below the radius scale */
+}
+
+.meterBarOn {
+  background: var(--color-accent-strong);
+}
+
 .chevron {
   flex: 0 0 auto;
   width: 14px;
@@ -58,7 +77,8 @@
 /* Popover + search */
 .popover {
   width: min(360px, calc(100vw - 24px));
-  max-height: 360px;
+  /* Search, the list and the effort row. */
+  max-height: 480px;
   overflow: hidden;
   background: var(--color-surface-raised);
   border: 1px solid var(--color-border);
@@ -256,6 +276,54 @@
     pointer-events: auto;
     transform: none;
   }
+}
+
+/* The chosen model's effort, at the end of its row. */
+.optionEffort {
+  flex: 0 0 auto;
+  color: var(--color-text-secondary);
+  font-size: var(--text-sm);
+}
+
+/* The picker's last row: the chosen model's effort. */
+.effort {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3) var(--space-3);
+  background: var(--color-surface);
+  border-top: 1px solid var(--color-border);
+}
+
+.effortHead {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.effortTitle {
+  color: var(--color-text-secondary);
+  font-size: var(--text-xs);
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.effortModel {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--color-text-secondary);
+  font-size: var(--text-sm);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.effortNote {
+  margin: 0;
+  color: var(--color-text-secondary);
+  font-size: var(--text-sm);
+  line-height: 1.4;
 }
 
 .empty {

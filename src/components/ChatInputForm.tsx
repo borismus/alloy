@@ -31,6 +31,9 @@ interface ChatInputFormProps {
   isStreaming: boolean;
   model: string;
   onModelChange: (modelKey: string) => void;
+  /** The chosen effort, and how to change it (see ModelSelector). */
+  effort?: string;
+  onEffortChange?: (effort: string | undefined, modelKey: string) => void;
   availableModels: ModelInfo[];
   favoriteModels?: string[];
   defaultModel?: string;
@@ -39,6 +42,8 @@ interface ChatInputFormProps {
   sonioxApiKey?: string;
   /** Conversation whose unsent text this composer keeps; null keeps none. */
   draftKey?: string | null;
+  /** The empty composer's hint, when not the usual one. */
+  placeholder?: string;
 }
 
 export interface ChatInputFormHandle {
@@ -55,6 +60,8 @@ export const ChatInputForm = React.memo(forwardRef<ChatInputFormHandle, ChatInpu
   isStreaming,
   model,
   onModelChange,
+  effort,
+  onEffortChange,
   availableModels,
   favoriteModels,
   defaultModel,
@@ -62,6 +69,7 @@ export const ChatInputForm = React.memo(forwardRef<ChatInputFormHandle, ChatInpu
   onSetDefault,
   sonioxApiKey,
   draftKey = null,
+  placeholder = 'Send a message...',
 }, ref) => {
   const [input, setInput] = useState(() => getComposerDraft(draftKey));
 
@@ -416,7 +424,7 @@ export const ChatInputForm = React.memo(forwardRef<ChatInputFormHandle, ChatInpu
           }}
           onKeyDown={handleTextareaKeyDown}
           onPaste={handlePaste}
-          placeholder={isDictating ? 'Listening...' : 'Send a message...'}
+          placeholder={isDictating ? 'Listening...' : placeholder}
           disabled={isDictating}
           rows={1}
           {...textareaProps}
@@ -425,6 +433,8 @@ export const ChatInputForm = React.memo(forwardRef<ChatInputFormHandle, ChatInpu
           <ModelSelector
             value={model}
             onChange={onModelChange}
+            effort={effort}
+            onEffortChange={onEffortChange}
             disabled={false}
             models={availableModels}
             favoriteModels={favoriteModels}

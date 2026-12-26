@@ -1,7 +1,11 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { cleanup, render } from '@testing-library/react';
 import { MarkdownContent } from './MarkdownContent';
+import { preloadMarkdownPlugins } from './markdownPlugins';
 
+// Math and highlighting load on first use (see markdownPlugins.test.tsx);
+// here they're in from the start, as on an app that has been idle.
+beforeAll(preloadMarkdownPlugins);
 afterEach(cleanup);
 
 function renderMarkdown(content: string) {

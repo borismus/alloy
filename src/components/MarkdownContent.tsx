@@ -3,19 +3,12 @@ import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
 import remarkBreaks from 'remark-breaks';
-import rehypeHighlight from 'rehype-highlight';
-import rehypeKatex from 'rehype-katex';
-// KaTeX's own stylesheet + math fonts. Without it the HTML tree renders in the
-// UI sans font with broken fraction bars/radicals. The historical scroll bug
-// that kept this out is guarded in MarkdownContent.css (.katex-display
-// overflow rules).
-import 'katex/dist/katex.min.css';
 import { processWikiLinks, createMarkdownComponents } from '../utils/wikiLinks';
 import type { ConversationInfo } from '../types';
+import { useRehypePlugins } from './markdownPlugins';
 import './MarkdownContent.css';
 
 const remarkPlugins = [remarkGfm, remarkMath, remarkBreaks];
-const rehypePlugins = [rehypeHighlight, rehypeKatex];
 
 // Some models (notably Gemini) emit literal <br> tags. ReactMarkdown escapes raw HTML,
 // so these show up as literal text. Replace with a newline outside table rows; inside
@@ -98,7 +91,7 @@ function normalizeMathDelimiters(content: string): string {
   );
 }
 
-// Allow custom URL protocols (wikilink:, provenance:) in addition to standard ones
+// Allow custom URL protocols (wikilink:, provenance:, vault:) in addition to standard ones
 function defaultUrlTransform(url: string): string {
   if (url.startsWith('wikilink:') || url.startsWith('provenance:')) {
     return url;
@@ -127,6 +120,7 @@ export const MarkdownContent: React.FC<MarkdownContentProps> = ({
     () => processWikiLinks(escapeCurrencyDollars(normalizeMathDelimiters(normalizeBrTags(content)))),
     [content]
   );
+  const rehypePlugins = useRehypePlugins(processedContent);
   const markdownComponents = useMemo(
     () => createMarkdownComponents({ onNavigateToNote, onNavigateToConversation, conversations }),
     [onNavigateToNote, onNavigateToConversation, conversations]

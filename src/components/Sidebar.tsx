@@ -2,6 +2,7 @@ import { useState, useRef, useEffect, useLayoutEffect, useImperativeHandle, forw
 import { ModelInfo, TimelineItem, TimelineFilter } from '../types';
 import { vaultService } from '../services/vault';
 import { revealItemInDir } from '@tauri-apps/plugin-opener';
+import { formatRelativeDate } from '../utils/relativeDate';
 import { openInEditor, type ExternalEditor } from '../utils/openInEditor';
 import { Menu } from '@tauri-apps/api/menu';
 import { useTaskContext } from '../contexts/TaskContext';
@@ -14,8 +15,10 @@ import { useTextareaProps } from '../utils/textareaProps';
 import { isLocalModel, modelDisplayName } from '../utils/models';
 import { useRunningTaskIds } from '../hooks/useRunningTaskIds';
 import { useProviderLocalities } from '../contexts/ProviderLocalityContext';
-import { AlloyDialog, Badge, Button, DialogActions, DialogBody, IconButton, LockIcon, NoteIcon, SearchField, SegmentedControl, SkillIcon, TaskIcon, TextField } from './ui';
+import { AlloyDialog, Badge, Button, DialogActions, DialogBody, IconButton, LockIcon, NoteIcon, SearchField, SegmentedControl, SkillIcon, TaskIcon, TextField, VmIcon, OutputIcon } from './ui';
+import { describeOutput } from '../services/vaultFiles';
 import { isSkillFile } from '../utils/noteNames';
+import { isVmThread, VM_THREAD_HINT } from '../utils/vmThread';
 import { HeaderActions } from './HeaderActions';
 import { TitleSuggestions } from './TitleSuggestions';
 import './Sidebar.css';
@@ -205,6 +208,8 @@ interface SidebarProps {
   externalEditor: ExternalEditor;
   // Mobile props
   fullScreen?: boolean;
+  /** Kept mounted but out of sight, as on a phone while something is open. */
+  hidden?: boolean;
   onMobileBack?: () => void;
 }
 
@@ -227,6 +232,7 @@ export const Sidebar = forwardRef<SidebarHandle, SidebarProps>(function Sidebar(
   onDeleteNote,
   externalEditor,
   fullScreen,
+  hidden,
   onMobileBack,
 }, ref) {
   const textareaProps = useTextareaProps();
@@ -375,7 +381,7 @@ export const Sidebar = forwardRef<SidebarHandle, SidebarProps>(function Sidebar(
           danger: true,
           separatorBefore: menuItems.length > 0,
           action: () => {
-            setDeletingItem({ type: item.type, id: item.id });
+            if (item.type !== 'output') setDeletingItem({ type: item.type, id: item.id });
           }
         });
       }
@@ -392,27 +398,7 @@ export const Sidebar = forwardRef<SidebarHandle, SidebarProps>(function Sidebar(
     void openItemMenu(item);
   };
 
-  const formatDate = (timestamp: number) => {
-    const date = new Date(timestamp);
-    const now = new Date();
-    const diffMs = now.getTime() - date.getTime();
-    const diffMins = Math.floor(diffMs / 60000);
-    const diffHours = Math.floor(diffMins / 60);
-
-    if (date.toDateString() === now.toDateString()) {
-      if (diffMins < 1) return 'Just now';
-      if (diffMins < 60) return `${diffMins} min ago`;
-      return `${diffHours} hour${diffHours > 1 ? 's' : ''} ago`;
-    }
-
-    const yesterday = new Date(now);
-    yesterday.setDate(yesterday.getDate() - 1);
-    if (date.toDateString() === yesterday.toDateString()) {
-      return 'Yesterday';
-    }
-
-    return date.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
-  };
+  const formatDate = (timestamp: number) => formatRelativeDate(timestamp);
 
   const getModelDisplayName = (modelString: string) => modelDisplayName(modelString, availableModels);
 
@@ -435,6 +421,7 @@ export const Sidebar = forwardRef<SidebarHandle, SidebarProps>(function Sidebar(
         if (activeFilter === 'notes' && (item.type !== 'note' || isSkill)) return false;
         if (activeFilter === 'skills' && !isSkill) return false;
         if (activeFilter === 'tasks' && item.type !== 'task') return false;
+        if (activeFilter === 'outputs' && item.type !== 'output') return false;
       }
 
       // Apply search filter
@@ -457,7 +444,7 @@ export const Sidebar = forwardRef<SidebarHandle, SidebarProps>(function Sidebar(
         }
 
         // Server-side full-text hit (conversation transcripts, note bodies).
-        if (item.type !== 'task' && serverMatches.has(vaultSearchHitKey(item.type, item.id))) return true;
+        if (item.type !== 'task' && item.type !== 'output' && serverMatches.has(vaultSearchHitKey(item.type, item.id))) return true;
 
         if (!matchesTitle && !matchesId && !matchesPreview && !matchesContent) return false;
       }
@@ -485,7 +472,7 @@ export const Sidebar = forwardRef<SidebarHandle, SidebarProps>(function Sidebar(
   );
 
   const renderSearchSnippet = (item: TimelineItem) => {
-    if (!searchQuery.trim() || item.type === 'task') return null;
+    if (!searchQuery.trim() || item.type === 'task' || item.type === 'output') return null;
     const match = serverMatches.get(vaultSearchHitKey(item.type, item.id));
     return match ? <div className="item-search-snippet">{highlightMatches(match.snippet)}</div> : null;
   };
@@ -498,6 +485,7 @@ export const Sidebar = forwardRef<SidebarHandle, SidebarProps>(function Sidebar(
   const getTypeBadge = (item: TimelineItem) => {
     switch (item.type) {
       case 'conversation':
+        if (isVmThread(item.conversation)) return <Badge tone="vm" icon={<VmIcon />} title={VM_THREAD_HINT}>VM</Badge>;
         return isLocalConversation(item)
           ? <Badge icon={<LockIcon />} title="Uses a local model">Local</Badge>
           : null;
@@ -517,13 +505,15 @@ export const Sidebar = forwardRef<SidebarHandle, SidebarProps>(function Sidebar(
             )}
           </>
         );
+      case 'output':
+        return <Badge tone="neutral" icon={<OutputIcon />} title="What a VM thread made">Output</Badge>;
       default:
         return null;
     }
   };
 
   return (
-    <div className={`sidebar ${fullScreen ? 'full-screen' : ''}`}>
+    <div className={`sidebar ${fullScreen ? 'full-screen' : ''}`} hidden={hidden}>
       {!fullScreen && <div className="window-drag-strip" data-tauri-drag-region />}
       {fullScreen && onMobileBack && (
         <div className="mobile-sidebar-header">
@@ -554,6 +544,7 @@ export const Sidebar = forwardRef<SidebarHandle, SidebarProps>(function Sidebar(
             { id: 'notes', label: 'Notes' },
             { id: 'tasks', label: 'Tasks' },
             { id: 'skills', label: 'Skills' },
+            { id: 'outputs', label: 'Outputs' },
           ]}
         />
       </div>
@@ -584,19 +575,21 @@ export const Sidebar = forwardRef<SidebarHandle, SidebarProps>(function Sidebar(
               onClick={() => handleSelectItem(item)}
               onContextMenu={(e) => handleContextMenu(e, item)}
             >
+              {item.type !== 'output' && (
               <span className="item-menu-btn">
-                <IconButton
-                  label="More actions"
-                  size="compactIcon"
-                  onPress={() => void openItemMenu(item)}
-                >
-                  <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                    <circle cx="5" cy="12" r="1.8" />
-                    <circle cx="12" cy="12" r="1.8" />
-                    <circle cx="19" cy="12" r="1.8" />
-                  </svg>
-                </IconButton>
-              </span>
+                  <IconButton
+                    label="More actions"
+                    size="compactIcon"
+                    onPress={() => void openItemMenu(item)}
+                  >
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                      <circle cx="5" cy="12" r="1.8" />
+                      <circle cx="12" cy="12" r="1.8" />
+                      <circle cx="19" cy="12" r="1.8" />
+                    </svg>
+                  </IconButton>
+                </span>
+              )}
               <div className="item-preview">
                 <span className="item-title">
                   {highlightMatches(item.title)}
@@ -622,6 +615,13 @@ export const Sidebar = forwardRef<SidebarHandle, SidebarProps>(function Sidebar(
                     >!</span>
                   ) : streamingConversationIds.includes(item.id) ? (
                     <span className="streaming-indicator" title="Streaming...">●</span>
+                  ) : isVmThread(item.conversation) && item.conversation?.threadStatus === 'failed' ? (
+                    <span
+                      className="task-error-indicator"
+                      role="img"
+                      aria-label="The VM thread's last turn failed"
+                      title="The VM thread's last turn failed"
+                    >!</span>
                   ) : unreadConversationIds.includes(item.id) || deliveredTaskIds.includes(item.id) ? (
                     <span className="unread-indicator" title={deliveredTaskIds.includes(item.id) ? "Task result delivered" : "New response"}>●</span>
                   ) : item.type === 'conversation' && draftIds.has(item.id) ? (
@@ -639,6 +639,9 @@ export const Sidebar = forwardRef<SidebarHandle, SidebarProps>(function Sidebar(
                   <span className="item-model" title={item.task.model}>
                     {getModelDisplayName(item.task.model)}
                   </span>
+                )}
+                {item.type === 'output' && item.output && (
+                  <span className="item-model">{describeOutput(item.output.files)}</span>
                 )}
               </div>
             </div>

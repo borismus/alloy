@@ -229,6 +229,11 @@ impl Provider for OpenAICompatibleProvider {
         if !req.tools.is_empty() {
             body["tools"] = Value::Array(to_openai_tools(&req.tools));
         }
+        // OpenRouter's one effort setting across providers. Only models that
+        // list `reasoning` get an effort (see routes::models).
+        if let Some(effort) = req.effort.as_deref() {
+            body["reasoning"] = json!({ "effort": effort });
+        }
 
         let (response, connection_retries) =
             self.send_chat(body, &req.model, req.retry_connect).await?;
@@ -862,6 +867,7 @@ mod tests {
         StreamRequest {
             messages: vec![],
             model: "test-model".into(),
+            effort: None,
             tools: vec![],
             delta_tx,
             cancel,
@@ -907,6 +913,40 @@ mod tests {
             seen.lock().unwrap().as_ref().unwrap()["max_tokens"],
             crate::execution_policy::TASK_MAX_OUTPUT_TOKENS
         );
+    }
+
+    /// OpenRouter takes one `reasoning.effort` across providers; a turn without
+    /// an effort sends no `reasoning` at all.
+    #[tokio::test]
+    async fn an_effort_goes_out_as_reasoning_effort() {
+        use axum::{extract::Json as AxumJson, http::header, routing::post, Router};
+
+        let seen: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+        let captured = seen.clone();
+        let app = Router::new().route(
+            "/v1/chat/completions",
+            post(move |AxumJson(body): AxumJson<Value>| {
+                let captured = captured.clone();
+                async move {
+                    captured.lock().unwrap().push(body);
+                    (
+                        [(header::CONTENT_TYPE, "text/event-stream")],
+                        "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n",
+                    )
+                }
+            }),
+        );
+        let provider = provider_for_app(app, reqwest::Client::new()).await;
+        for effort in [Some("high"), None] {
+            let (_cancel_tx, cancel) = tokio::sync::watch::channel(false);
+            let (delta_tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+            let mut req = test_stream_request(cancel, delta_tx);
+            req.effort = effort.map(str::to_string);
+            provider.stream(req).await.unwrap();
+        }
+        let bodies = seen.lock().unwrap();
+        assert_eq!(bodies[0]["reasoning"], json!({ "effort": "high" }));
+        assert!(bodies[1].get("reasoning").is_none());
     }
 
     #[tokio::test]

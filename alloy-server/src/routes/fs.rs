@@ -296,7 +296,10 @@ pub(crate) async fn read_headers(
             .modified()
             .ok()
             .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
-            .map(|d| d.as_secs_f64() * 1000.0)
+            // Whole milliseconds, as `stat` and the outputs list give them:
+        // the list sorts these against each other, and a fraction made a
+        // file look newer by one path than by another.
+        .map(|d| d.as_millis() as f64)
             .unwrap_or(0.0);
 
         let content = String::from_utf8_lossy(&buf).into_owned();

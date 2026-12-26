@@ -1,0 +1,35 @@
+id: 2024-01-11-0900-dd04
+created: 2024-01-11T09:00:00.000Z
+updated: 2024-01-11T09:00:00.000Z
+title: Weekly reading pick
+model: claude-cli/sonnet
+# Disabled like the other fixture task: smoke tests must never run a provider.
+enabled: false
+email: false
+prompt: |-
+  Suggest one paper to read this week.
+schedule:
+  cron: 0 9 * * 1
+  timezone: America/Los_Angeles
+lastRunAt: 2024-01-15T09:01:00.000Z
+lastDeliveredAt: 2024-01-15T09:01:00.000Z
+history:
+- timestamp: 2024-01-15T09:01:00.000Z
+  result: triggered
+  reasoning: Picked a paper.
+- timestamp: 2024-01-08T09:01:00.000Z
+  result: triggered
+  reasoning: Picked a paper.
+messages:
+- role: user
+  timestamp: 2024-01-08T09:00:00.000Z
+  content: Suggest one paper to read this week.
+- role: assistant
+  timestamp: 2024-01-08T09:01:00.000Z
+  content: Read "Attention Is All You Need" this week.
+- role: user
+  timestamp: 2024-01-15T09:00:00.000Z
+  content: Suggest one paper to read this week.
+- role: assistant
+  timestamp: 2024-01-15T09:01:00.000Z
+  content: Read "The Bitter Lesson" this week.

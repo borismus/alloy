@@ -13,6 +13,7 @@ import { Button as AriaButton } from 'react-aria-components';
 import { Badge, Button, LockIcon, Switch, type BadgeTone } from './ui';
 import { describeTaskSchedule, parseTaskCron } from '../utils/taskSchedule';
 import { providerLabel, isLocalModel } from '../utils/models';
+import { effortAfterSwitch, resolveModelChoice, withEffort } from '../utils/effort';
 import { useRunningTaskIds } from '../hooks/useRunningTaskIds';
 import { useProviderLocalities } from '../contexts/ProviderLocalityContext';
 import './TaskDetailView.css';
@@ -278,8 +279,15 @@ export function TaskDetailView({
 
   const handleModelChange = useCallback((model: string) => {
     if (model === task.model) return;
-    void updateTaskField('model', fresh => ({ ...fresh, model }));
-  }, [task.model, updateTaskField]);
+    // The effort carries over when the new model has it; else its default.
+    const chosen = task.effort ?? resolveModelChoice(task.model, availableModels).effort;
+    const effort = effortAfterSwitch(chosen, availableModels.find(m => m.key === model));
+    void updateTaskField('model', fresh => withEffort({ ...fresh, model }, effort));
+  }, [task.model, task.effort, availableModels, updateTaskField]);
+
+  const handleEffortChange = useCallback((effort: string | undefined, model: string) => {
+    void updateTaskField('model', fresh => withEffort({ ...fresh, model }, effort));
+  }, [updateTaskField]);
 
   const handleEmailChange = useCallback((email: boolean) => {
     void updateTaskField('email', fresh => ({ ...fresh, email }));
@@ -438,6 +446,8 @@ export function TaskDetailView({
               <ModelSelector
                 value={task.model}
                 onChange={handleModelChange}
+                effort={task.effort}
+                onEffortChange={handleEffortChange}
                 disabled={updatingField !== null || availableModels.length === 0}
                 models={availableModels}
                 favoriteModels={favoriteModels}

@@ -254,7 +254,7 @@ async fn resolve_user_message(vault: Option<&Vault>, m: &WireMessage) -> ChatMes
 
 /// Model metadata discovered by a provider adapter. The `/api/models` route
 /// adds the configured provider id and privacy/pricing metadata.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct DiscoveredModel {
     /// Upstream model id or CLI alias passed back to this provider.
     pub id: String,
@@ -262,6 +262,12 @@ pub struct DiscoveredModel {
     pub context_window: Option<u64>,
     /// Whether the upstream currently chooses this model when no model is given.
     pub is_default: bool,
+    /// The effort levels this model takes, lowest first, as the provider names
+    /// them ("low", "xhigh"). Empty when it has no effort setting.
+    pub efforts: Vec<String>,
+    /// The level the provider uses when none is asked for, when it says.
+    /// `None` with efforts means Auto: send nothing and let the provider choose.
+    pub default_effort: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Default)]
@@ -308,6 +314,9 @@ fn is_zero(value: &u32) -> bool {
 pub struct StreamRequest {
     pub messages: Vec<ChatMessage>,
     pub model: String,
+    /// The effort level for this turn, one the model lists (see
+    /// `routes::models::effort_for`); `None` sends no effort.
+    pub effort: Option<String>,
     pub tools: Vec<ToolDefinition>,
     pub delta_tx: mpsc::UnboundedSender<ProviderStreamEvent>,
     pub cancel: tokio::sync::watch::Receiver<bool>,
@@ -446,6 +455,13 @@ pub trait Provider: Send + Sync {
     /// optimistic (yes); concrete impls override.
     fn supports_tools(&self, _model: &str) -> bool {
         true
+    }
+
+    /// Does this provider take Alloy's tools over the MCP bridge instead
+    /// (`StreamRequest::mcp`)? The coding-agent CLIs do: they discover the
+    /// tools themselves, so `supports_tools` is false for them.
+    fn tools_over_mcp(&self) -> bool {
+        false
     }
 
     /// Can this provider+model accept image attachments? Surfaced through

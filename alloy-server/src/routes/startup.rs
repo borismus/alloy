@@ -7,6 +7,8 @@
 //! files and returns them raw; the SPA still does all the parsing, so the data
 //! it ends up with is identical to the per-file path (`vault.ts` keeps that
 //! path as the fallback for older servers and for vaults that need setup).
+//! Tasks are the exception: each comes with only its newest delivered result
+//! (`messagesTrimmed`), and a task's page loads the whole file.
 
 use std::path::Path;
 
@@ -63,7 +65,7 @@ async fn read_startup_files(root: &Path) -> Map<String, Value> {
     let (conversations, notes, tasks, skills, memory) = tokio::join!(
         read_headers(&conversations_dir, ".yaml", Some(CONVERSATION_HEADER_BYTES)),
         read_headers(&notes_dir, ".md", Some(0)),
-        read_headers(&tasks_dir, ".yaml", None),
+        crate::routes::tasks::read_task_summaries(&tasks_dir),
         read_skills(&skills_dir),
         read_header(&memory_path),
     );
@@ -109,7 +111,10 @@ async fn read_header(path: &Path) -> Value {
         .modified()
         .ok()
         .and_then(|t| t.duration_since(std::time::SystemTime::UNIX_EPOCH).ok())
-        .map(|d| d.as_secs_f64() * 1000.0)
+        // Whole milliseconds, as `stat` and the outputs list give them:
+        // the list sorts these against each other, and a fraction made a
+        // file look newer by one path than by another.
+        .map(|d| d.as_millis() as f64)
         .unwrap_or(0.0);
     json!({ "content": content, "mtime": mtime })
 }
@@ -162,6 +167,7 @@ mod tests {
         assert_eq!(files["complete"], json!(true));
         assert_eq!(files["memory"]["content"], json!("# Memory\n"));
         assert!(files["memory"]["mtime"].as_f64().unwrap() > 0.0);
+        assert_eq!(files["memory"]["mtime"].as_f64().unwrap().fract(), 0.0, "whole milliseconds");
 
         let conversations = files["conversations"].as_object().unwrap();
         assert_eq!(conversations.keys().collect::<Vec<_>>(), ["c1-trip.yaml"]);

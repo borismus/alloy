@@ -463,7 +463,7 @@ impl Provider for CliAgyProvider {
         if !req.model.is_empty() && req.model != "default" {
             write_rpc(
                 &mut stdin,
-                &session_set_model_request(3, &session_id, &req.model),
+                &session_set_model_request(3, &session_id, &agy_model_id(&req.model, req.effort.as_deref())),
             )
             .await
             .map_err(|e| anyhow::anyhow!(e))?;
@@ -681,6 +681,10 @@ impl Provider for CliAgyProvider {
     /// HTTP MCP bridge, so Alloy must not attach OpenAI `ToolDefinition`s.
     fn supports_tools(&self, _model: &str) -> bool {
         false
+    }
+
+    fn tools_over_mcp(&self) -> bool {
+        true
     }
 
     /// ACP `promptCapabilities.image` is true; base64 images are passed in
@@ -1002,13 +1006,95 @@ fn parse_session_new_models(resp: &Value) -> Result<Vec<DiscoveredModel>, String
                 name: entry.name,
                 context_window,
                 is_default,
+                ..Default::default()
             }
         })
         .collect();
     if models.is_empty() {
         Err("agy ACP returned no selectable models".to_string())
     } else {
-        Ok(models)
+        Ok(fold_effort_variants(models))
+    }
+}
+
+/// Effort words Antigravity puts at the end of a model, lowest first, with
+/// the spelling its names use ("Gemini Neon (XHigh)").
+const AGY_EFFORTS: [(&str, &str); 6] = [
+    ("minimal", "Minimal"),
+    ("low", "Low"),
+    ("medium", "Medium"),
+    ("high", "High"),
+    ("xhigh", "XHigh"),
+    ("max", "Max"),
+];
+
+/// `gemini-4-neon-xhigh` named "Gemini Neon (XHigh)" is `gemini-4-neon` at
+/// `xhigh`. Both the id and the name must say so, so "Orchestrator (Neon)"
+/// stays a model of its own.
+fn split_effort_variant(model: &DiscoveredModel) -> Option<(&str, &str, &'static str)> {
+    AGY_EFFORTS.iter().find_map(|(effort, label)| {
+        let id = model.id.strip_suffix(&format!("-{effort}"))?;
+        let name = model.name.strip_suffix(&format!(" ({label})"))?;
+        Some((id, name, *effort))
+    })
+}
+
+/// One model per family, its variants as effort levels: four Gemini Neon rows
+/// become one Gemini Neon that takes Low to XHigh. Its default is the level of
+/// Antigravity's own default model when that is in the family, else High where
+/// the family has it, else its highest.
+fn fold_effort_variants(models: Vec<DiscoveredModel>) -> Vec<DiscoveredModel> {
+    let mut out: Vec<DiscoveredModel> = Vec::new();
+    for model in models {
+        let Some((family, name, effort)) = split_effort_variant(&model) else {
+            out.push(model);
+            continue;
+        };
+        let (family, name) = (family.to_string(), name.to_string());
+        let index = match out.iter().position(|m| m.id == family) {
+            Some(index) => index,
+            None => {
+                out.push(DiscoveredModel {
+                    id: family,
+                    name,
+                    context_window: model.context_window,
+                    ..Default::default()
+                });
+                out.len() - 1
+            }
+        };
+        let entry = &mut out[index];
+        entry.efforts.push(effort.to_string());
+        if model.is_default {
+            entry.is_default = true;
+            entry.default_effort = Some(effort.to_string());
+        }
+    }
+    let rank = |e: &String| AGY_EFFORTS.iter().position(|(word, _)| word == e);
+    for model in &mut out {
+        if model.efforts.is_empty() {
+            continue;
+        }
+        model.efforts.sort_by_key(rank);
+        model.efforts.dedup();
+        if model.default_effort.is_none() {
+            model.default_effort = model
+                .efforts
+                .iter()
+                .find(|e| *e == "high")
+                .or_else(|| model.efforts.last())
+                .cloned();
+        }
+    }
+    out
+}
+
+/// The Antigravity model to select: a family at an effort is its variant.
+/// A variant id saved before families existed is used as it is.
+fn agy_model_id(model: &str, effort: Option<&str>) -> String {
+    match effort {
+        Some(effort) => format!("{model}-{effort}"),
+        None => model.to_string(),
     }
 }
 
@@ -1312,11 +1398,56 @@ mod tests {
         });
         let models = parse_session_new_models(&resp).unwrap();
         assert_eq!(models.len(), 3);
-        assert_eq!(models[0].id, "gemini-4-neon-high");
+        assert_eq!(models[0].id, "gemini-4-neon");
         assert!(models[0].is_default);
+        assert_eq!(models[0].default_effort.as_deref(), Some("high"));
         assert_eq!(models[0].context_window, Some(1_048_576));
         assert!(!models[1].is_default);
+        assert_eq!(models[2].id, "claude-sonnet-5-5");
         assert_eq!(models[2].context_window, Some(200_000));
+    }
+
+    #[test]
+    fn effort_variants_fold_into_one_model_per_family() {
+        let variant = |id: &str, name: &str, is_default: bool| DiscoveredModel {
+            id: id.into(),
+            name: name.into(),
+            context_window: Some(1_048_576),
+            is_default,
+            ..Default::default()
+        };
+        let models = fold_effort_variants(vec![
+            variant("gemini-4-neon-high", "Gemini Neon (High)", false),
+            variant("gemini-4-neon-xhigh", "Gemini Neon (XHigh)", true),
+            variant("gemini-4-neon-low", "Gemini Neon (Low)", false),
+            variant("gemini-4-neon-medium", "Gemini Neon (Medium)", false),
+            variant("gemini-4-carbon-medium", "Gemini Carbon (Medium)", false),
+            variant("gemini-4-carbon-low", "Gemini Carbon (Low)", false),
+            variant("gemini-pro-orchestrator-neon", "Orchestrator (Neon)", false),
+            // An effort word in the id alone is not a variant.
+            variant("gemini-pro-high", "Gemini Pro", false),
+        ]);
+        let summary: Vec<_> = models
+            .iter()
+            .map(|m| (m.id.as_str(), m.name.as_str(), m.efforts.join(","), m.default_effort.clone(), m.is_default))
+            .collect();
+        assert_eq!(
+            summary,
+            vec![
+                // Antigravity's default model sets its family's default.
+                ("gemini-4-neon", "Gemini Neon", "low,medium,high,xhigh".into(), Some("xhigh".into()), true),
+                // No High: its highest.
+                ("gemini-4-carbon", "Gemini Carbon", "low,medium".into(), Some("medium".into()), false),
+                ("gemini-pro-orchestrator-neon", "Orchestrator (Neon)", String::new(), None, false),
+                ("gemini-pro-high", "Gemini Pro", String::new(), None, false),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_family_at_an_effort_selects_its_variant_and_an_old_variant_id_stays() {
+        assert_eq!(agy_model_id("gemini-4-neon", Some("xhigh")), "gemini-4-neon-xhigh");
+        assert_eq!(agy_model_id("gemini-4-neon-xhigh", None), "gemini-4-neon-xhigh");
     }
 
     #[test]
@@ -1479,6 +1610,7 @@ for line in sys.stdin:
                     attachments: Vec::new(),
                 }],
                 model: "gemini-4-neon-high".into(),
+                effort: None,
                 tools: Vec::new(),
                 delta_tx: tx,
                 cancel: cancel_rx,
@@ -1549,6 +1681,7 @@ for line in sys.stdin:
                     attachments: Vec::new(),
                 }],
                 model: "default".into(),
+                effort: None,
                 tools: Vec::new(),
                 delta_tx: tx,
                 cancel: cancel_rx,

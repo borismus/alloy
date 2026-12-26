@@ -295,6 +295,10 @@
 }
 
 /* Mobile full-screen mode */
+.sidebar[hidden] {
+  display: none;
+}
+
 .sidebar.full-screen {
   width: 100%;
   max-width: none;

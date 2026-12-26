@@ -81,6 +81,8 @@ fn call_signature(call: &ToolCall) -> String {
 pub struct LoopRequest {
     pub provider: Arc<dyn Provider>,
     pub model: String,
+    /// See `StreamRequest::effort`.
+    pub effort: Option<String>,
     pub messages: Vec<ChatMessage>,
     pub tools: Vec<ToolDefinition>,
     pub delta_tx: mpsc::UnboundedSender<ProviderStreamEvent>,
@@ -106,6 +108,7 @@ pub async fn execute_with_tools(
     let LoopRequest {
         provider,
         model,
+        effort,
         mut messages,
         tools,
         delta_tx,
@@ -191,6 +194,7 @@ pub async fn execute_with_tools(
         let req = StreamRequest {
             messages: messages.clone(),
             model: model.clone(),
+            effort: effort.clone(),
             tools: tools.clone(),
             delta_tx: delta_tx.clone(),
             cancel: cancel.clone(),
@@ -400,6 +404,7 @@ pub async fn execute_with_tools(
         let req = StreamRequest {
             messages: wrap_up_messages,
             model: model.clone(),
+            effort: effort.clone(),
             tools: vec![],
             delta_tx: delta_tx.clone(),
             cancel: cancel.clone(),
@@ -639,6 +644,7 @@ mod tests {
             let req = LoopRequest {
                 provider: provider.clone(),
                 model: "test/model".into(),
+                effort: None,
                 messages: self.messages,
                 tools: vec![],
                 delta_tx,

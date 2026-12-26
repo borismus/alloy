@@ -100,6 +100,29 @@ pub struct ModelInfo {
     /// USD per million output tokens (when known).
     #[serde(rename = "outputPer1M", skip_serializing_if = "Option::is_none")]
     pub output_per_1m: Option<f64>,
+    /// Effort levels the model takes, lowest first; empty when it has none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub efforts: Vec<String>,
+    /// The level used when none is chosen. Absent with efforts means Auto:
+    /// Alloy sends no effort and the provider decides.
+    #[serde(rename = "defaultEffort", default, skip_serializing_if = "Option::is_none")]
+    pub default_effort: Option<String>,
+}
+
+/// OpenRouter's effort levels for a model that takes `reasoning`. It also has
+/// `xhigh` and `none`, which not every model behind it accepts.
+const OPENROUTER_EFFORTS: [&str; 4] = ["minimal", "low", "medium", "high"];
+
+/// The effort to send for a turn: the one asked for when the model takes it,
+/// else the model's default, else none. Only an exact catalog match counts, so
+/// an older key that names a variant (`agy-cli/gemini-4-neon-xhigh`) runs as it
+/// always did rather than taking its family's default.
+pub(crate) fn effort_for(models: &[ModelInfo], key: &str, requested: Option<&str>) -> Option<String> {
+    let model = models.iter().find(|model| model.key == key)?;
+    requested
+        .filter(|effort| model.efforts.iter().any(|e| e == effort))
+        .map(str::to_string)
+        .or_else(|| model.default_effort.clone())
 }
 
 pub fn router() -> Router<AppState> {
@@ -257,6 +280,23 @@ impl ModelCache {
             .and_then(|model| Some((model.input_per_1m?, model.output_per_1m?)))
     }
 
+    /// The effort a turn runs at (see [`effort_for`]), discovering the model's
+    /// provider first if needed, as scheduled tasks can start before any
+    /// browser asked for the model list.
+    pub async fn effort_for_or_discover(
+        &self,
+        key: &str,
+        requested: Option<&str>,
+        config: &Config,
+    ) -> Option<String> {
+        let provider = config
+            .providers
+            .iter()
+            .filter(|provider| key.starts_with(&format!("{}/", provider.id)))
+            .max_by_key(|provider| provider.id.len())?;
+        effort_for(&self.models_for_provider(provider).await, key, requested)
+    }
+
     /// Synchronous lookup over already-discovered models.
     pub fn context_window_for(&self, key: &str) -> Option<u64> {
         find_model(&self.cached_models(), key).and_then(|model| model.context_window)
@@ -281,6 +321,8 @@ fn cli_model_info(
         // Subscription calls do not consume per-token API credits.
         input_per_1m: Some(0.0),
         output_per_1m: Some(0.0),
+        efforts: model.efforts,
+        default_effort: model.default_effort,
     }
 }
 
@@ -312,6 +354,7 @@ fn fallback_claude_models(provider_id: &str) -> Vec<ModelInfo> {
                 name: name.to_string(),
                 context_window: Some(200_000),
                 is_default: false,
+                ..Default::default()
             },
             ContextWindowSource::Assumed,
         )
@@ -331,6 +374,9 @@ fn codex_default_model(provider_id: &str, resolved: Option<&DiscoveredModel>) ->
                 .and_then(|model| model.context_window)
                 .or(Some(272_000)),
             is_default: true,
+            // The default runs Codex's default model, at its levels.
+            efforts: resolved.map(|model| model.efforts.clone()).unwrap_or_default(),
+            default_effort: resolved.and_then(|model| model.default_effort.clone()),
         },
         ContextWindowSource::Assumed,
     )
@@ -348,6 +394,7 @@ fn agy_default_model(provider_id: &str, resolved: Option<&DiscoveredModel>) -> M
                 .and_then(|model| model.context_window)
                 .or(Some(1_048_576)),
             is_default: true,
+            ..Default::default()
         },
         ContextWindowSource::Assumed,
     )
@@ -355,16 +402,15 @@ fn agy_default_model(provider_id: &str, resolved: Option<&DiscoveredModel>) -> M
 
 fn fallback_agy_models(provider_id: &str) -> Vec<ModelInfo> {
     let mut models = vec![agy_default_model(provider_id, None)];
+    let levels = |efforts: &[&str]| efforts.iter().map(|e| e.to_string()).collect::<Vec<_>>();
     models.extend(
         [
-            ("gemini-4-neon-high", "Gemini Neon (High)"),
-            ("gemini-4-neon-medium", "Gemini Neon (Medium)"),
-            ("gemini-4-carbon-high", "Gemini Carbon (High)"),
-            ("gemini-4-hydrogen-medium", "Gemini Hydrogen (Medium)"),
-            ("gemini-4-hydrogen-low", "Gemini Hydrogen (Low)"),
+            ("gemini-4-neon", "Gemini Neon", levels(&["low", "medium", "high", "xhigh"])),
+            ("gemini-4-carbon", "Gemini Carbon", levels(&["low", "medium", "high"])),
+            ("gemini-4-hydrogen", "Gemini Hydrogen", levels(&["low", "medium", "high", "xhigh"])),
         ]
         .into_iter()
-        .map(|(id, name)| {
+        .map(|(id, name, efforts)| {
             cli_model_info(
                 provider_id,
                 DiscoveredModel {
@@ -372,6 +418,8 @@ fn fallback_agy_models(provider_id: &str) -> Vec<ModelInfo> {
                     name: name.to_string(),
                     context_window: Some(1_048_576),
                     is_default: false,
+                    efforts,
+                    default_effort: Some("high".to_string()),
                 },
                 ContextWindowSource::Assumed,
             )
@@ -505,6 +553,10 @@ struct OpenAIModelEntry {
     context_window: Option<u64>,
     #[serde(default)]
     pricing: Option<PricingEntry>,
+    /// OpenRouter lists the request parameters each model accepts; one with
+    /// `reasoning` takes an effort.
+    #[serde(default)]
+    supported_parameters: Vec<String>,
 }
 
 impl OpenAIModelEntry {
@@ -632,6 +684,13 @@ fn openai_model_infos(
                 context_window_source,
                 input_per_1m,
                 output_per_1m,
+                efforts: if model.supported_parameters.iter().any(|p| p == "reasoning") {
+                    OPENROUTER_EFFORTS.iter().map(|e| e.to_string()).collect()
+                } else {
+                    Vec::new()
+                },
+                // No default: Auto leaves the effort to the model.
+                default_effort: None,
             }
         })
         .collect()
@@ -672,6 +731,7 @@ mod tests {
                 name: "Claude Sonnet 5".into(),
                 context_window: Some(200_000),
                 is_default: false,
+                ..Default::default()
             },
             ContextWindowSource::Assumed,
         );
@@ -688,6 +748,7 @@ mod tests {
             name: "GPT Best".into(),
             context_window: Some(272_000),
             is_default: true,
+            ..Default::default()
         };
         let codex = codex_default_model("codex-cli", Some(&default));
         assert_eq!(codex.key, "codex-cli/default");
@@ -696,7 +757,7 @@ mod tests {
 
         let agy_fallback = fallback_agy_models("agy-cli");
         assert_eq!(agy_fallback[0].key, "agy-cli/default");
-        assert!(agy_fallback.iter().any(|m| m.key == "agy-cli/gemini-4-neon-high"));
+        assert!(agy_fallback.iter().any(|m| m.key == "agy-cli/gemini-4-neon"));
         assert!(agy_fallback.iter().all(|m| !m.local));
     }
 
@@ -713,7 +774,53 @@ mod tests {
             context_window_source: None,
             input_per_1m: None,
             output_per_1m: None,
+            efforts: Vec::new(),
+            default_effort: None,
         }
+    }
+
+    #[test]
+    fn a_model_that_takes_reasoning_gets_openrouters_efforts_and_auto() {
+        let body: OpenAIModelsResponse = serde_json::from_value(serde_json::json!({
+            "data": [
+                {"id": "google/gemini-3.8-flash", "supported_parameters": ["tools", "reasoning", "reasoning_effort"]},
+                {"id": "meta/plain", "supported_parameters": ["tools"]},
+                {"id": "local-model"}
+            ]
+        }))
+        .unwrap();
+        let models = openai_model_infos(body, "openrouter", false);
+        assert_eq!(models[0].efforts, vec!["minimal", "low", "medium", "high"]);
+        assert_eq!(models[0].default_effort, None);
+        assert!(models[1].efforts.is_empty());
+        assert!(models[2].efforts.is_empty());
+    }
+
+    #[test]
+    fn a_turn_runs_at_a_listed_effort_else_the_default_else_none() {
+        let models = vec![
+            ModelInfo {
+                efforts: vec!["low".into(), "medium".into(), "high".into(), "xhigh".into()],
+                default_effort: Some("high".into()),
+                ..model("agy-cli/gemini-4-neon")
+            },
+            ModelInfo {
+                efforts: vec!["low".into(), "high".into()],
+                ..model("claude-cli/opus")
+            },
+            model("mlx/gemma4"),
+        ];
+        let at = |key, requested| effort_for(&models, key, requested);
+        assert_eq!(at("agy-cli/gemini-4-neon", Some("xhigh")).as_deref(), Some("xhigh"));
+        // Unset, or a level the model doesn't have: its default.
+        assert_eq!(at("agy-cli/gemini-4-neon", None).as_deref(), Some("high"));
+        assert_eq!(at("agy-cli/gemini-4-neon", Some("ultra")).as_deref(), Some("high"));
+        // No default is Auto: nothing is sent.
+        assert_eq!(at("claude-cli/opus", None), None);
+        assert_eq!(at("claude-cli/opus", Some("--dangerous")), None);
+        assert_eq!(at("mlx/gemma4", Some("high")), None);
+        // An older variant key runs as it always did, not at its family's default.
+        assert_eq!(at("agy-cli/gemini-4-neon-xhigh", None), None);
     }
 
     #[test]

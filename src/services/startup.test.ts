@@ -19,6 +19,11 @@ const VAULT: Record<string, FakeFile> = {
     content: `id: 2026-10-01-1-a1b2\ntitle: Trip\nmodel: mlx/qwen\ncreated: '2026-10-01T09:00:00.000Z'\nupdated: '2026-10-02T09:00:00.000Z'\nprivate: true\nmessages:\n${longMessages}`,
     mtime: 1_759_000_000_000,
   },
+  // A VM thread: what marks it in the list rides in the header.
+  'conversations/2026-09-01-1-c3d4-hi-doggie.yaml': {
+    content: `id: 2026-09-01-1-c3d4\ntitle: Hi doggie\nmodel: claude-cli/opus\ncreated: '2026-09-01T09:00:00.000Z'\nupdated: '2026-09-01T10:00:00.000Z'\nparentId: 2026-10-01-1-a1b2\nthreadStatus: done\nworkspace:\n  agent: claude\n  repo: someone/site\nmessages:\n${longMessages}`,
+    mtime: 1_756_000_000_000,
+  },
   // Legacy layout: title/updated after the messages, so outside the header.
   'conversations/2024-01-05-2-old-budget-review.yaml': {
     content: `id: 2024-01-05-2\ncreated: '2024-01-05T09:00:00.000Z'\nmessages:\n${longMessages}title: Old\n`,
@@ -170,13 +175,34 @@ describe('startup in one request', () => {
 
     // Guard against both paths agreeing on nothing: the fixture's edge cases
     // must each have come through.
-    expect(conversations.map(c => c.title)).toEqual(['Trip', 'old budget review']);
+    expect(conversations.map(c => c.title)).toEqual(['Trip', 'Hi doggie', 'old budget review']);
     expect(conversations[0].private).toBe(true);
+    expect(conversations[1].parentId).toBe('2026-10-01-1-a1b2');
+    expect(conversations[1].workspace).toEqual({ agent: 'claude', repo: 'someone/site' });
+    expect(conversations[1].threadStatus).toBe('done');
     expect(tasks.map(t => t.id)).toEqual(['t2', 't1']);
     expect(notes.map(n => n.filename)).toEqual(['idea.md', 'older.md', 'memory.md']);
     expect(memory?.sizeBytes).toBe(new TextEncoder().encode(VAULT['memory.md'].content).length);
     expect(perFileSkills.getSkill('writer')?.instructions).toBe('Be concise.');
     expect(perFileSkills.getSkill('bad')).toBeUndefined();
+  });
+
+  it('reloads tasks in one request, keeping the mark on a trimmed one', async () => {
+    const trimmed = "id: t4\ntitle: Digest\nprompt: p\nschedule: '0 8 * * *'\ncreated: '2026-04-01T00:00:00.000Z'\nmessages:\n- role: assistant\n  content: newest\nmessagesTrimmed: true\n";
+    const listed = { ...startupResponse().tasks, 't4.yaml': { content: trimmed, mtime: 14 } };
+    const fetchMock = stubServer(() => Response.json(startupResponse()));
+    const fallback = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) =>
+      url.endsWith('/api/tasks') ? Response.json(listed) : fallback(url, init));
+    vi.mocked(fs.readTextFile).mockClear();
+
+    const tasks = await vault.loadTasks();
+
+    expect(startupCalls(fetchMock)).toEqual(['/api/tasks']);
+    expect(fs.readTextFile).not.toHaveBeenCalled();
+    expect(tasks.map(t => t.id)).toEqual(['t4', 't2', 't1']);
+    expect(tasks[0].messagesTrimmed).toBe(true);
+    expect(tasks[1].messagesTrimmed).toBeUndefined();
   });
 
   it('lists each skill folder as a note-like entry, from startup or on its own', async () => {

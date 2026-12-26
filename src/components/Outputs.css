@@ -1,0 +1,233 @@
+/* An output's view. */
+.files-view {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  height: var(--app-height, 100dvh);
+  min-width: 0;
+  background: var(--color-canvas);
+}
+
+.files-body {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow-y: auto;
+  padding: var(--space-6);
+}
+
+.files-status {
+  margin: var(--space-8) auto;
+  color: var(--color-text-muted);
+  font-size: var(--text-sm);
+}
+
+/* A kind's glyph on a tinted tile. */
+.files-icon {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  border-radius: var(--radius-md);
+  background: var(--color-chip);
+  color: var(--color-text-secondary);
+}
+
+.files-icon svg {
+  width: 20px;
+  height: 20px;
+}
+
+.files-icon--large {
+  width: 56px;
+  height: 56px;
+  border-radius: var(--radius-panel);
+}
+
+.files-icon--large svg {
+  width: 28px;
+  height: 28px;
+}
+
+.files-icon--folder {
+  background: var(--color-accent-soft);
+  color: var(--color-accent-strong);
+}
+
+.files-icon--page {
+  background: var(--color-success-soft);
+  color: var(--color-success);
+}
+
+.files-icon--image,
+.files-icon--video {
+  background: var(--color-warning-soft);
+  color: var(--color-warning);
+}
+
+.files-icon--audio {
+  background: var(--color-danger-soft);
+  color: var(--color-danger);
+}
+
+.files-icon--text {
+  background: var(--color-code-bg);
+}
+
+.files-empty {
+  margin: var(--space-12) auto;
+  max-width: 360px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-2);
+  text-align: center;
+}
+
+.files-empty-title {
+  margin: var(--space-2) 0 0;
+  color: var(--color-text);
+  font-size: var(--text-base);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.files-empty-text {
+  margin: 0;
+  color: var(--color-text-secondary);
+  font-size: var(--text-md);
+}
+
+/* A web page fills the view. */
+.files-body--page {
+  padding: var(--space-4);
+}
+
+.files-frame {
+  flex: 1;
+  width: 100%;
+  min-height: 0;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-raised);
+}
+
+.files-doc {
+  width: 100%;
+  max-width: 760px;
+  margin: 0 auto;
+}
+
+.files-markdown {
+  line-height: 1.7;
+}
+
+.files-code {
+  margin: 0;
+  padding: var(--space-4);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-code-bg);
+  color: var(--color-text);
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  line-height: 1.6;
+  overflow-x: auto;
+  tab-size: 2;
+}
+
+.files-figure {
+  flex: 1;
+  margin: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 0;
+}
+
+.files-figure img,
+.files-figure video {
+  max-width: 100%;
+  max-height: 100%;
+  height: auto;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-raised);
+}
+
+.files-media {
+  margin: var(--space-12) auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-4);
+}
+
+@media (max-width: 768px), (max-height: 500px) and (pointer: coarse) {
+  .files-body {
+    padding: 0 0 env(safe-area-inset-bottom, 0px);
+  }
+
+  .files-body--page {
+    padding: 0;
+  }
+
+  .files-body--page .files-frame {
+    border: 0;
+    border-radius: 0;
+  }
+
+  .files-doc,
+  .files-code,
+  .files-figure,
+  .files-empty {
+    margin-left: var(--space-4);
+    margin-right: var(--space-4);
+  }
+
+  .files-doc {
+    width: auto;
+    padding: var(--space-4) 0;
+  }
+
+  .files-code {
+    margin-top: var(--space-4);
+    margin-bottom: var(--space-4);
+    font-size: var(--text-xs);
+  }
+
+  .files-figure {
+    padding: var(--space-4) 0;
+  }
+}
+
+/* An output without a page: each of its files a tab. */
+.output-tabs {
+  flex-shrink: 0;
+  padding: var(--space-2) var(--space-4);
+  border-bottom: 1px solid var(--color-border);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.output-tabs::-webkit-scrollbar {
+  display: none;
+}
+
+/* A phone: Open in browser within thumb's reach. */
+.output-actions {
+  flex-shrink: 0;
+  display: flex;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-4) calc(var(--space-3) + env(safe-area-inset-bottom, 0px));
+  border-top: 1px solid var(--color-border);
+  background: var(--color-surface);
+}
+
+.output-actions > button:first-child {
+  flex: 1;
+}

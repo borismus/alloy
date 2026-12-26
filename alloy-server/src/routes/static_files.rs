@@ -35,7 +35,7 @@ pub fn service() -> axum::Router {
     compressed(axum::Router::new().fallback(fallback))
 }
 
-fn compressed(router: axum::Router) -> axum::Router {
+pub(crate) fn compressed<S: Clone + Send + Sync + 'static>(router: axum::Router<S>) -> axum::Router<S> {
     router.layer(CompressionLayer::new())
 }
 

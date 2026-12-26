@@ -197,6 +197,17 @@ pub fn builtin_tools() -> Vec<ToolDefinition> {
             &["title", "brief"],
         ),
         def(
+            "spawn_vm_thread",
+            "Start a VM thread: hand work to an agent (Claude Code) with a computer of its own, a sandboxed Linux VM where it can run commands, write and run code, install packages, use the network and a headless browser, but sees nothing of the user's computer. Use it for work that needs a computer rather than an answer: a change to a GitHub repository (it works on a branch and opens a draft pull request), a small web page, app or script, processing or converting data and files, or checking how a page renders. Its results go in the user's vault, linked under its reply. It starts at once and returns the thread's link; from a local model, it waits for the user to approve the brief first. When it finishes, a summary and the thread's link are posted in this conversation, and the user can reply in the thread to continue the same session. The brief is all the context the agent gets: include everything it needs.",
+            &[
+                ("title", "string", "Short human-readable title, shown in the conversation list"),
+                ("brief", "string", "The agent's first message: the complete work, with all the context it needs"),
+                ("repo", "string", "Optional GitHub repository as owner/name, for work that ends in a pull request"),
+                ("model", "string", "Optional Claude model id for the agent"),
+            ],
+            &["title", "brief"],
+        ),
+        def(
             "append_to_note",
             "Append content to a note with provenance tracking. Content is automatically marked with a provenance ID linking it to this chat message. Use for capturing insights, ideas, to-dos as the user talks. Keep appends small and atomic (1-3 lines typically).",
             &[

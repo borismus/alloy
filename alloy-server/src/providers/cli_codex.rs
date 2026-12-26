@@ -93,6 +93,17 @@ struct CodexModelEntry {
     display_name: String,
     hidden: bool,
     is_default: bool,
+    /// Lowest first, as Codex lists them.
+    #[serde(default)]
+    supported_reasoning_efforts: Vec<CodexEffortOption>,
+    #[serde(default)]
+    default_reasoning_effort: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CodexEffortOption {
+    reasoning_effort: String,
 }
 
 /// Codex features that would let the model read files directly, bypassing the
@@ -419,7 +430,7 @@ impl CliCodexProvider {
             &serde_json::json!({
                 "id": 3,
                 "method": "turn/start",
-                "params": {"threadId": thread_id, "input": input}
+                "params": turn_start_params(&thread_id, input, req.effort.as_deref())
             }),
         )
         .await
@@ -638,6 +649,10 @@ impl Provider for CliCodexProvider {
         false
     }
 
+    fn tools_over_mcp(&self) -> bool {
+        true
+    }
+
     /// App-server accepts both image data URLs and local image paths. Alloy has
     /// already resolved vault attachments to base64, so turns use data URLs and
     /// never grant Codex direct filesystem access to the vault.
@@ -726,6 +741,12 @@ fn parse_model_list_response(
                 // The active Codex catalog uses a 272k context window.
                 context_window: Some(272_000),
                 is_default,
+                efforts: entry
+                    .supported_reasoning_efforts
+                    .into_iter()
+                    .map(|option| option.reasoning_effort)
+                    .collect(),
+                default_effort: entry.default_reasoning_effort,
             }
         })
         .collect::<Vec<_>>();
@@ -734,6 +755,16 @@ fn parse_model_list_response(
     } else {
         Ok(models)
     }
+}
+
+/// A turn's parameters. Effort is per turn in Codex's app server, so it
+/// follows what the conversation has chosen at every turn.
+fn turn_start_params(thread_id: &str, input: Vec<Value>, effort: Option<&str>) -> Value {
+    let mut params = serde_json::json!({"threadId": thread_id, "input": input});
+    if let Some(effort) = effort {
+        params["effort"] = Value::String(effort.to_string());
+    }
+    params
 }
 
 fn app_server_thread_start_params(model: &str, has_mcp: bool) -> Value {
@@ -1320,6 +1351,7 @@ mod tests {
         StreamRequest {
             messages,
             model: "default".into(),
+            effort: None,
             tools: Vec::new(),
             delta_tx,
             cancel,
@@ -1704,7 +1736,7 @@ echo '{"type":"agent_message","text":"**Codex Conversation Naming**"}'
         let response = json!({
             "id": 2,
             "result": {"data": [
-                {"id":"gpt-best","model":"gpt-best","displayName":"GPT Best","hidden":false,"isDefault":true},
+                {"id":"gpt-best","model":"gpt-best","displayName":"GPT Best","hidden":false,"isDefault":true,"defaultReasoningEffort":"low","supportedReasoningEfforts":[{"reasoningEffort":"low","description":"Fast"},{"reasoningEffort":"medium","description":"Balanced"},{"reasoningEffort":"ultra","description":"Deepest"}]},
                 {"id":"hidden","model":"hidden","displayName":"Hidden","hidden":true,"isDefault":false},
                 {"id":"gpt-fast","model":"gpt-fast","displayName":"GPT Fast","hidden":false,"isDefault":false}
             ], "nextCursor": null}
@@ -1718,18 +1750,30 @@ echo '{"type":"agent_message","text":"**Codex Conversation Naming**"}'
                     name: "GPT Best".into(),
                     context_window: Some(272_000),
                     is_default: true,
+                    efforts: vec!["low".into(), "medium".into(), "ultra".into()],
+                    default_effort: Some("low".into()),
                 },
                 DiscoveredModel {
                     id: "gpt-fast".into(),
                     name: "GPT Fast".into(),
                     context_window: Some(272_000),
                     is_default: false,
+                    ..Default::default()
                 },
             ]
         );
         let configured = parse_model_list_response(&response, Some("gpt-fast")).expect("catalog");
         assert!(!configured[0].is_default);
         assert!(configured[1].is_default);
+    }
+
+    #[test]
+    fn a_turn_carries_its_effort_and_auto_carries_none() {
+        let input = vec![json!({"type": "text", "text": "hi"})];
+        let with = turn_start_params("t1", input.clone(), Some("high"));
+        assert_eq!(with["effort"], "high");
+        assert_eq!(with["threadId"], "t1");
+        assert!(turn_start_params("t1", input, None).get("effort").is_none());
     }
 
     #[cfg(unix)]

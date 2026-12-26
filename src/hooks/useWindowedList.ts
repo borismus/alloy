@@ -106,9 +106,17 @@ export function useWindowedList({
     keysRef.current = keys;
   }, [keys]);
 
+  // Where the list was last scrolled to while on screen. Hiding it (a phone
+  // showing a thread over it) resets its scroll to 0 and fires a scroll event;
+  // without this, Back found the window moved to the top rows under the old
+  // offset, a dozen rows from where it was left.
+  const lastTopRef = useRef(0);
+  const hiddenRef = useRef(false);
+
   const recompute = useCallback(() => {
     const el = containerRef.current;
-    if (!el) return;
+    // Hidden: nothing is on screen, so keep the window it had.
+    if (!el || el.clientHeight === 0) return;
     // Strictly a window: the rendered range tracks the scroll position and
     // never spans to an off-screen index. Anchoring it to something far away
     // (an out-of-view selection, say) would render everything in between and
@@ -148,7 +156,7 @@ export function useWindowedList({
   useLayoutEffect(() => {
     if (!enabled) return;
     const el = containerRef.current;
-    if (!el) return;
+    if (!el || el.clientHeight === 0) return; // Hidden: every row measures 0.
     const rows = el.querySelectorAll<HTMLElement>('[data-item-id]');
     if (rows.length === 0) return;
     // The sidebar's reorder animation offsets rows with a transform, which
@@ -203,6 +211,8 @@ export function useWindowedList({
 
     // Coalesce scroll bursts into one update per frame.
     const onScroll = () => {
+      if (el.clientHeight === 0) return;
+      lastTopRef.current = el.scrollTop;
       if (frameRef.current != null) return;
       frameRef.current = requestAnimationFrame(() => {
         frameRef.current = null;
@@ -213,6 +223,15 @@ export function useWindowedList({
     recompute();
     el.addEventListener('scroll', onScroll, { passive: true });
     const observer = new ResizeObserver(() => {
+      if (el.clientHeight === 0) {
+        hiddenRef.current = true;
+        return;
+      }
+      if (hiddenRef.current) {
+        // Shown again, over the same rows and spacers: back where it was.
+        hiddenRef.current = false;
+        if (el.scrollTop !== lastTopRef.current) el.scrollTop = lastTopRef.current;
+      }
       // A width change (rotation, sidebar resize) re-wraps titles, so every
       // remembered height is stale. A height change (the software keyboard)
       // changes none of them.

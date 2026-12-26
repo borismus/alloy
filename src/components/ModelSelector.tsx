@@ -13,8 +13,9 @@ import {
 } from 'react-aria-components';
 import { ModelInfo } from '../types';
 import { useIsMobile } from '../hooks/useIsMobile';
-import { Badge, LockIcon } from './ui';
+import { Badge, LockIcon, SegmentedControl } from './ui';
 import { modelDisplayName, providerLabel, providerTag } from '../utils/models';
+import { effectiveEffort, effortLabel, resolveModelChoice } from '../utils/effort';
 import styles from './ModelSelector.module.css';
 
 /**
@@ -37,6 +38,70 @@ function ProviderTag({ model }: { model: ModelInfo }) {
     </span>
   );
 }
+
+/**
+ * Effort at a glance: one bar per level the model has, filled up to the one
+ * it will run at. All filled is the model's highest; none is Auto.
+ */
+function EffortMeter({ model, effort }: { model: ModelInfo; effort?: string }) {
+  const levels = model.efforts ?? [];
+  const at = effort ? levels.indexOf(effort) : -1;
+  return (
+    <span
+      className={styles.meter}
+      title={effort ? `${effortLabel(effort)} effort` : 'Auto effort: the model decides'}
+      data-effort={effort ?? 'auto'}
+      aria-hidden="true"
+    >
+      {levels.map((level, i) => (
+        <span key={level} className={`${styles.meterBar} ${i <= at ? styles.meterBarOn : ''}`} />
+      ))}
+    </span>
+  );
+}
+
+/** The picker's last row: the chosen model's effort levels, or why it has none. */
+function EffortRow({ model, effort, onPick }: {
+  model: ModelInfo;
+  effort?: string;
+  onPick: (effort: string | undefined) => void;
+}) {
+  const levels = model.efforts ?? [];
+  const auto = !model.defaultEffort;
+  const options = [
+    ...(auto && levels.length ? [{ id: AUTO, label: 'Auto' }] : []),
+    ...levels.map(level => ({ id: level, label: effortLabel(level), marked: level === model.defaultEffort })),
+  ];
+  return (
+    <section className={styles.effort} aria-label="Effort">
+      <div className={styles.effortHead}>
+        <span className={styles.effortTitle}>Effort</span>
+        <span className={styles.effortModel}>{model.name}</span>
+      </div>
+      {levels.length > 0 ? (
+        <>
+          <SegmentedControl
+            aria-label={`Effort for ${model.name}`}
+            options={options}
+            value={effort ?? AUTO}
+            onChange={id => onPick(id === AUTO ? undefined : id)}
+          />
+          <p className={styles.effortNote}>
+            {auto
+              ? 'Auto sends no effort, so the model decides.'
+              : `The dot marks ${model.name}\u2019s default, ${effortLabel(model.defaultEffort!)}.`}
+          </p>
+        </>
+      ) : (
+        <p className={styles.effortNote}>
+          {model.local ? `${model.name} runs on your Mac and has no effort setting.` : `${model.name} has no effort setting.`}
+        </p>
+      )}
+    </section>
+  );
+}
+
+const AUTO = 'auto';
 
 function searchText(text: string): string {
   return text.toLowerCase().replace(/[-_\s]+/g, ' ');
@@ -72,6 +137,13 @@ interface ModelSelectorProps {
   onToggleFavorite?: (modelKey: string) => void;
   /** Assign a model as the default without changing its favorite state. */
   onSetDefault?: (modelKey: string) => void;
+  /** The chosen effort level; unset is the model's default (or Auto). */
+  effort?: string;
+  /**
+   * Choose an effort for `modelKey` (`undefined` for Auto). Without it the
+   * picker shows no effort at all, as where a model edits a note.
+   */
+  onEffortChange?: (effort: string | undefined, modelKey: string) => void;
 }
 
 export function ModelSelector({
@@ -83,6 +155,8 @@ export function ModelSelector({
   defaultModel,
   onToggleFavorite,
   onSetDefault,
+  effort,
+  onEffortChange,
 }: ModelSelectorProps) {
   const [isOpen, setIsOpen] = useState(false);
   // Focusing the search field on open pops the iOS software keyboard, which
@@ -92,10 +166,15 @@ export function ModelSelector({
   // favorites far more often than they type, so leave focus to an explicit tap.
   const isMobile = useIsMobile();
 
-  const selectedModel = models.find(m => m.key === value);
+  // A key saved before Antigravity's efforts were folded names a variant.
+  const choice = resolveModelChoice(value, models);
+  const selectedModel = models.find(m => m.key === choice.key);
   const selectedLabel = selectedModel?.name
     || (value ? modelDisplayName(value, models) : '')
     || 'Select Model';
+  const showsEffort = !!onEffortChange && !!selectedModel?.efforts?.length;
+  const runsAt = effectiveEffort(selectedModel, effort ?? choice.effort);
+  const effortText = showsEffort ? `, ${runsAt ? effortLabel(runsAt) : 'Auto'} effort` : '';
 
   // Use onAction (fires on every row activation) rather than onSelectionChange
   // so clicking the already-selected model still closes the picker.
@@ -106,9 +185,10 @@ export function ModelSelector({
 
   return (
     <DialogTrigger isOpen={isOpen} onOpenChange={(open) => !disabled && setIsOpen(open)}>
-      <Button className={styles.trigger} isDisabled={disabled} aria-label={`Model: ${selectedLabel}`}>
+      <Button className={styles.trigger} isDisabled={disabled} aria-label={`Model: ${selectedLabel}${effortText}`}>
         {selectedModel && <ProviderTag model={selectedModel} />}
         <span className={styles.triggerLabel}>{selectedLabel}</span>
+        {showsEffort && selectedModel && <EffortMeter model={selectedModel} effort={runsAt} />}
         <svg className={styles.chevron} viewBox="0 0 12 12" aria-hidden="true">
           <path d="M2.5 4.5 6 8l3.5-3.5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
         </svg>
@@ -122,15 +202,26 @@ export function ModelSelector({
             <Input className={styles.searchInput} placeholder="Search models…" autoCorrect="off" autoCapitalize="off" spellCheck={false} />
           </SearchField>
           <ModelResults
-            value={value}
+            value={choice.key}
             models={models}
             favoriteModels={favoriteModels}
             defaultModel={defaultModel}
             onPick={handlePick}
             onToggleFavorite={onToggleFavorite}
             onSetDefault={onSetDefault}
+            effortHint={showsEffort ? (runsAt ? effortLabel(runsAt) : 'Auto') : undefined}
           />
         </Autocomplete>
+        {onEffortChange && selectedModel && (
+          <EffortRow
+            model={selectedModel}
+            effort={runsAt}
+            onPick={(next) => {
+              onEffortChange(next, selectedModel.key);
+              setIsOpen(false);
+            }}
+          />
+        )}
       </Popover>
     </DialogTrigger>
   );
@@ -144,6 +235,8 @@ interface ModelResultsProps {
   onPick: (key: Key) => void;
   onToggleFavorite?: (modelKey: string) => void;
   onSetDefault?: (modelKey: string) => void;
+  /** The chosen model's effort, shown at the end of its row. */
+  effortHint?: string;
 }
 
 type ModelPreference = 'none' | 'favorite' | 'default';
@@ -240,11 +333,28 @@ function ModelResults({
   onPick,
   onToggleFavorite,
   onSetDefault,
+  effortHint,
 }: ModelResultsProps) {
   const state = useContext(AutocompleteStateContext);
   const query = (state?.inputValue ?? '').trim();
+  // Favorites and the default may be saved as an Antigravity variant; they
+  // pin its family. Unstarring removes every saved key behind the family.
+  const savedKeys = useMemo(() => {
+    const byKey = new Map<string, string[]>();
+    for (const saved of favoriteModels) {
+      const key = resolveModelChoice(saved, models).key;
+      byKey.set(key, [...(byKey.get(key) ?? []), saved]);
+    }
+    return byKey;
+  }, [favoriteModels, models]);
+  const resolvedDefault = defaultModel ? resolveModelChoice(defaultModel, models).key : undefined;
   const preferenceFor = (key: string): ModelPreference =>
-    key === defaultModel ? 'default' : favoriteModels.includes(key) ? 'favorite' : 'none';
+    key === resolvedDefault ? 'default' : savedKeys.has(key) ? 'favorite' : 'none';
+  const toggleFavorite = onToggleFavorite && ((key: string) => {
+    const saved = savedKeys.get(key);
+    if (saved) saved.forEach(onToggleFavorite);
+    else onToggleFavorite(key);
+  });
   const hasPinnedModels = models.some(model => preferenceFor(model.key) !== 'none');
 
   // Rows shown while this popover has been open. Toggling a favorite must
@@ -275,13 +385,13 @@ function ModelResults({
 
     // The default is a separate, fixed choice above the mutable favorites.
     // Stable sort preserves relevance/catalog order for every other row.
-    list.sort((a, b) => Number(b.key === defaultModel) - Number(a.key === defaultModel));
+    list.sort((a, b) => Number(b.key === resolvedDefault) - Number(a.key === resolvedDefault));
 
     // Bake preference into each row so React Aria refreshes the star's color and
     // accessible label after an optimistic config update.
     return list.map(model => ({ ...model, preference: preferenceFor(model.key) }));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [query, value, models, favoriteModels, defaultModel]);
+  }, [query, value, models, savedKeys, resolvedDefault]);
 
   return (
     <ListBox
@@ -312,11 +422,12 @@ function ModelResults({
             <FavoriteControl
               model={model}
               isFavorite={model.preference === 'favorite'}
-              onToggle={onToggleFavorite}
+              onToggle={toggleFavorite}
             />
           )}
           <ProviderTag model={model} />
           <span className={styles.optionName}>{model.name}</span>
+          {model.key === value && effortHint && <span className={styles.optionEffort}>{effortHint}</span>}
           {model.preference !== 'default' && onSetDefault && (
             <SetDefaultControl model={model} onSetDefault={onSetDefault} />
           )}

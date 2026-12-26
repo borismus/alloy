@@ -338,3 +338,65 @@ it('lists skills apart from notes under their own filter', () => {
   renderSidebar({ timelineItems: [ITEM, note, skill], activeFilter: 'notes' });
   expect(titles()).toEqual(['Skills to learn']);
 });
+
+it('lists outputs under All, beside their threads, and alone under Outputs', () => {
+  const output: TimelineItem = {
+    type: 'output',
+    id: 'outputs/2026-12-23-2151-901e-seattle-date-night-map',
+    title: 'Seattle date night map',
+    lastUpdated: 3,
+    output: { folder: 'outputs/2026-12-23-2151-901e-seattle-date-night-map', files: ['app.js', 'index.html'], modified: 3 },
+    threadId: '2026-12-23-2151-901e',
+  };
+  const onSelectItem = vi.fn();
+  const { unmount } = renderSidebar({ timelineItems: [output, ITEM], onSelectItem });
+  const row = document.querySelector(`[data-item-id="${output.id}"]`)!;
+  expect(row.textContent).toContain('Output');
+  // A page stands for its scripts and styles.
+  expect(row.textContent).toContain('Web page');
+  // Nothing to rename or delete there.
+  expect(row.querySelector('.item-menu-btn')).toBeNull();
+  fireEvent.click(row);
+  expect(onSelectItem).toHaveBeenCalledWith(output);
+  expect(screen.getByText('A searchable conversation')).toBeTruthy();
+  unmount();
+
+  renderSidebar({ timelineItems: [output, ITEM], activeFilter: 'outputs' });
+  expect(screen.getByText('Seattle date night map')).toBeTruthy();
+  expect(screen.queryByText('A searchable conversation')).toBeNull();
+});
+
+it('badges a VM thread, and only a VM thread, as VM', () => {
+  const vmThread: TimelineItem = {
+    ...ITEM,
+    id: 'vm-thread',
+    title: 'Tiny hi doggie web app',
+    conversation: { ...ITEM.conversation!, id: 'vm-thread', model: 'claude-cli/opus', parentId: 'conversation-1', workspace: { agent: 'claude' } },
+  };
+  const thread: TimelineItem = {
+    ...ITEM,
+    id: 'thread',
+    title: 'Plain thread',
+    conversation: { ...ITEM.conversation!, id: 'thread', parentId: 'conversation-1' },
+  };
+  renderSidebar({ timelineItems: [vmThread, thread, ITEM] });
+
+  const row = (id: string) => document.querySelector(`[data-item-id="${id}"]`)!;
+  expect(row('vm-thread').textContent).toContain('VM');
+  expect(row('thread').textContent).not.toContain('VM');
+  expect(row('conversation-1').textContent).not.toContain('VM');
+});
+
+it('marks a VM thread whose last turn failed, and only while it stands failed', () => {
+  const vmThread = (id: string, threadStatus: 'done' | 'failed'): TimelineItem => ({
+    ...ITEM,
+    id,
+    title: id,
+    conversation: { ...ITEM.conversation!, id, workspace: { agent: 'claude' }, threadStatus },
+  });
+  renderSidebar({ timelineItems: [vmThread('failed-thread', 'failed'), vmThread('fine-thread', 'done')] });
+
+  const failed = screen.getByRole('img', { name: "The VM thread's last turn failed" });
+  expect(failed.closest('[data-item-id]')?.getAttribute('data-item-id')).toBe('failed-thread');
+  expect(screen.getAllByRole('img', { name: "The VM thread's last turn failed" })).toHaveLength(1);
+});

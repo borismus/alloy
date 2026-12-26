@@ -36,3 +36,13 @@
   outline: 2px solid var(--color-accent);
   outline-offset: 1px;
 }
+
+.mark {
+  display: inline-block;
+  width: 5px;
+  height: 5px;
+  margin-left: var(--space-1);
+  vertical-align: middle;
+  background: var(--color-accent-strong);
+  border-radius: 50%;
+}

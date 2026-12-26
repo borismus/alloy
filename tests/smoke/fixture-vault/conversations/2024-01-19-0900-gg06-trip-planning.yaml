@@ -1,0 +1,14 @@
+id: 2024-01-19-0900-gg06
+title: Trip planning
+model: claude-cli/sonnet
+created: 2024-01-19T09:00:00.000Z
+updated: 2024-01-19T09:00:00.000Z
+messages:
+- id: msg-gg06-u
+  role: user
+  timestamp: 2024-01-19T09:00:00.000Z
+  content: Can you make me a little page to count things on the trip?
+- id: msg-gg06-a
+  role: assistant
+  timestamp: 2024-01-19T09:01:00.000Z
+  content: I started a VM thread to build it.

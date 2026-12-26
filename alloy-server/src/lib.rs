@@ -29,6 +29,7 @@ pub mod turn_budget;
 pub mod types;
 pub mod vault;
 pub mod vault_writer;
+pub mod workspace;
 
 use std::sync::{Arc, RwLock, atomic::AtomicBool};
 
@@ -75,7 +76,8 @@ pub fn build_router(state: AppState) -> Router {
     // `very_permissive` mirrors the request origin (rather than `*`) and
     // permits credentials, methods, and headers freely. This matters in
     // WKWebView (Tauri's webview on macOS) which is stricter than Chrome
-    // about how CORS preflight responses are shaped.
+    // about how CORS preflight responses are shaped. Only Alloy's own pages
+    // get this far: `auth::refuse_foreign_origin` turns the rest away first.
     let cors = CorsLayer::very_permissive();
 
     Router::new()
@@ -85,13 +87,16 @@ pub fn build_router(state: AppState) -> Router {
         .merge(routes::path::router())
         .merge(routes::watch::router())
         .merge(routes::stream::router())
-        .merge(routes::models::router())
+        // Big JSON that never streams goes compressed: startup alone is about
+        // 1.5 MB, a fifth of that gzipped. Streams stay as they are.
+        .merge(routes::static_files::compressed(routes::models::router()))
         .merge(routes::search::router())
-        .merge(routes::startup::router())
-        .merge(routes::tasks::router())
+        .merge(routes::static_files::compressed(routes::startup::router()))
+        .merge(routes::static_files::compressed(routes::tasks::router()))
         .merge(routes::titles::router())
         .merge(routes::proposal::router())
         .merge(routes::mcp::router())
+        .merge(routes::vault_files::router())
         // SPA static assets are a FALLBACK — they only run for paths with
         // no declared route. Using a fallback instead of a /{*path}
         // catch-all means OPTIONS preflight on /api/* paths doesn't end up
@@ -108,5 +113,7 @@ pub fn build_router(state: AppState) -> Router {
         // 413 before the handler runs. Oversized images are downscaled at write
         // time (see routes::fs::write_file); text/stream bodies stay small.
         .layer(DefaultBodyLimit::max(32 * 1024 * 1024))
+        // Outermost, so it turns away even the CORS preflight.
+        .layer(axum::middleware::from_fn(auth::refuse_foreign_origin))
         .with_state(state)
 }

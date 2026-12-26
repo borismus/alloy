@@ -15,6 +15,7 @@ function makeContainer(renderedCount: () => number) {
   const el = {
     scrollTop: 0,
     clientHeight: VIEWPORT,
+    clientWidth: 390,
     addEventListener: (t: string, fn: () => void) => listeners.set(t, fn),
     removeEventListener: (t: string) => listeners.delete(t),
     querySelectorAll: () => {
@@ -34,11 +35,18 @@ function makeContainer(renderedCount: () => number) {
   return { el, ref, scroll: (to: number) => { el.scrollTop = to; listeners.get('scroll')?.(); } };
 }
 
+/** The last ResizeObserver's callback, to stand for a layout change. */
+let resized: () => void = () => {};
+
 beforeEach(() => {
   // jsdom has no ResizeObserver. Leave requestAnimationFrame alone — React
   // schedules through it, and replacing it with a synchronous stub sends the
   // renderer into unbounded recursion.
-  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
+  vi.stubGlobal('ResizeObserver', class {
+    constructor(callback: () => void) { resized = callback; }
+    observe() {}
+    disconnect() {}
+  });
 });
 
 /** Let the hook's rAF-coalesced scroll handler run. */
@@ -285,5 +293,37 @@ describe('useWindowedList', () => {
     }
     expect(result.current.startIndex).toBeGreaterThan(50);
     expect(moved).toBe(0);
+  });
+
+  it('comes back where it was after being hidden, as a phone list does behind a thread', async () => {
+    let rendered = 0;
+    const { el, ref, scroll } = makeContainer(() => rendered);
+    const { result, rerender } = renderHook(() => useWindowedList({
+      containerRef: ref,
+      itemCount: 500,
+      enabled: true,
+    }));
+    rendered = result.current.endIndex - result.current.startIndex;
+    rerender();
+    scroll(20_000);
+    await settle();
+    const before = { ...result.current };
+    expect(before.startIndex).toBeGreaterThan(100);
+
+    // Hidden: no height, its scroll reset to 0, and a scroll event for it.
+    el.clientHeight = 0;
+    el.clientWidth = 0;
+    act(() => resized());
+    scroll(0);
+    await settle();
+    expect(result.current).toEqual(before);
+
+    // Shown: the same rows, and its place back.
+    el.clientHeight = VIEWPORT;
+    el.clientWidth = 390;
+    act(() => resized());
+    await settle();
+    expect(el.scrollTop).toBe(20_000);
+    expect(result.current).toEqual(before);
   });
 });

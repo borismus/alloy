@@ -602,11 +602,16 @@ mod tests {
     struct TempDir(std::path::PathBuf);
     impl TempDir {
         fn new(tag: &str) -> Self {
+            // The clock alone isn't unique: on macOS it counts microseconds,
+            // and tests running side by side made the same folder, then one
+            // deleted it under the other.
+            static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
             let mut p = std::env::temp_dir();
             p.push(format!(
-                "alloy-search-test-{}-{}-{}",
+                "alloy-search-test-{}-{}-{}-{}",
                 tag,
                 std::process::id(),
+                NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
                 std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .unwrap()
