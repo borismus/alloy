@@ -508,11 +508,12 @@ async fn what_the_agent_puts_in_out_lands_in_the_vault_linked_under_its_reply() 
     let out = h.tools.vault.root().join(&output);
     assert_eq!(std::fs::read_to_string(out.join("index.html")).unwrap(), "page\n");
 
-    // The reply ends with a link to each file it made, hidden ones left out.
+    // The reply ends with the page it made, standing for its other files;
+    // hidden ones are left out.
     let thread = h.conversation(&id);
     let reply = thread["messages"].as_sequence().unwrap().last().unwrap()["content"].as_str().unwrap().to_string();
     let line = format!(
-        "{FILES_PREFIX}[index.html](<vault:{output}/index.html>) · [site/app.js](<vault:{output}/site/app.js>)"
+        "{FILES_PREFIX}[index.html](<vault:{output}/index.html>) · [and 1 more file](<vault:{output}>)"
     );
     assert!(reply.ends_with(&format!("\n\n{line}")), "{reply}");
     // And the parent's notice carries the same line after the summary.
@@ -542,6 +543,24 @@ fn links_are_removed_at_any_depth_and_files_are_kept() {
         assert!(std::fs::symlink_metadata(out.join(link)).is_err(), "{link}");
     }
     assert!(dir.path().join("secret").exists(), "the target is untouched");
+}
+
+#[test]
+fn a_page_stands_for_the_files_it_was_made_with() {
+    let files = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+    assert_eq!(
+        files_line("outputs/t", &files(&["app.js", "index.html", "style.css"])).unwrap(),
+        format!("{FILES_PREFIX}[index.html](<vault:outputs/t/index.html>) · [and 2 more files](<vault:outputs/t>)"),
+    );
+    assert_eq!(
+        files_line("outputs/t", &files(&["Map.HTML"])).unwrap(),
+        format!("{FILES_PREFIX}[Map.HTML](<vault:outputs/t/Map.HTML>)"),
+    );
+    // A page in a subfolder, or none: each file is a result of its own.
+    assert_eq!(
+        files_line("outputs/t", &files(&["chart.png", "site/index.html"])).unwrap(),
+        format!("{FILES_PREFIX}[chart.png](<vault:outputs/t/chart.png>) · [site/index.html](<vault:outputs/t/site/index.html>)"),
+    );
 }
 
 #[test]

@@ -31,7 +31,79 @@ pub const SANDBOX: &str = "sandbox allow-scripts allow-forms allow-popups allow-
 pub const STORAGE_LIMIT: usize = 1024 * 1024;
 
 pub fn router() -> Router<AppState> {
-    Router::new().route("/api/vault/raw/{*path}", get(raw))
+    Router::new()
+        .route("/api/vault/raw/{*path}", get(raw))
+        .route("/api/outputs", get(outputs))
+}
+
+/// One VM thread's results: its folder under `outputs/`, each file in it (as
+/// a path within it, sorted), and when the newest of them last changed.
+#[derive(Debug, serde::Serialize, PartialEq)]
+pub(crate) struct Output {
+    folder: String,
+    files: Vec<String>,
+    /// Milliseconds since the epoch.
+    modified: u64,
+}
+
+/// `GET /api/outputs`: every VM thread's results, newest first, so the list
+/// shows them in one request rather than one per folder and file.
+async fn outputs(State(state): State<AppState>) -> axum::Json<Vec<Output>> {
+    let root = state.vault.root().join("outputs");
+    let found = tokio::task::spawn_blocking(move || list_outputs(&root)).await.unwrap_or_default();
+    axum::Json(found)
+}
+
+/// As deep as a turn's files line looks (`workspace::changed_files`).
+const OUTPUT_DEPTH: usize = 4;
+
+/// The folders in `root` that hold files, without hidden files (a page's
+/// saved data among them) or links, which the file viewer doesn't show.
+pub(crate) fn list_outputs(root: &Path) -> Vec<Output> {
+    fn walk(dir: &Path, prefix: &str, depth: usize, files: &mut Vec<String>, newest: &mut u64) {
+        let Ok(entries) = std::fs::read_dir(dir) else { return };
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let Ok(meta) = std::fs::symlink_metadata(entry.path()) else { continue };
+            if name.starts_with('.') || meta.file_type().is_symlink() {
+                continue;
+            }
+            let rel = format!("{prefix}{name}");
+            if meta.is_dir() {
+                if depth < OUTPUT_DEPTH {
+                    walk(&entry.path(), &format!("{rel}/"), depth + 1, files, newest);
+                }
+            } else if meta.is_file() {
+                let ms = meta
+                    .modified()
+                    .ok()
+                    .and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map_or(0, |d| d.as_millis() as u64);
+                *newest = (*newest).max(ms);
+                files.push(rel);
+            }
+        }
+    }
+    let Ok(entries) = std::fs::read_dir(root) else { return Vec::new() };
+    let mut found: Vec<Output> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let meta = std::fs::symlink_metadata(entry.path()).ok()?;
+            if name.starts_with('.') || !meta.is_dir() {
+                return None;
+            }
+            let (mut files, mut modified) = (Vec::new(), 0);
+            walk(&entry.path(), "", 0, &mut files, &mut modified);
+            if files.is_empty() {
+                return None;
+            }
+            files.sort();
+            Some(Output { folder: format!("outputs/{name}"), files, modified })
+        })
+        .collect();
+    found.sort_by(|a, b| b.modified.cmp(&a.modified).then_with(|| a.folder.cmp(&b.folder)));
+    found
 }
 
 async fn raw(State(state): State<AppState>, UrlPath(path): UrlPath<String>) -> Result<Response, AppError> {
@@ -214,6 +286,35 @@ mod tests {
         assert!(with_storage("<p>x</p>", "{}").starts_with("<script>"));
         assert!(with_storage("<html lang=en><body>", "{}").starts_with("<html lang=en><script>"));
         assert!(with_storage("<header>x</header>", "{}").starts_with("<script>"), "<header> isn't <head>");
+    }
+
+    #[test]
+    fn outputs_list_each_folders_files_newest_first_without_hidden_files_or_links() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let old = root.join("2026-12-20-1012-77aa-grocery");
+        let new = root.join("2026-12-23-2151-901e-map");
+        std::fs::create_dir_all(old.join("data")).unwrap();
+        std::fs::create_dir_all(new.join("assets")).unwrap();
+        std::fs::create_dir_all(root.join("empty")).unwrap();
+        std::fs::write(old.join("data/prices.csv"), "a").unwrap();
+        std::fs::write(new.join("index.html"), "<p>").unwrap();
+        std::fs::write(new.join(".index.html.storage.json"), "{}").unwrap();
+        std::fs::write(new.join("assets/shot.png"), "p").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("/etc/passwd", new.join("leak")).unwrap();
+        // The older folder's file is older.
+        let past = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+        std::fs::File::options().write(true).open(old.join("data/prices.csv")).unwrap().set_modified(past).unwrap();
+
+        let found = list_outputs(root);
+        let folders: Vec<_> = found.iter().map(|o| (o.folder.as_str(), o.files.clone())).collect();
+        assert_eq!(folders, vec![
+            ("outputs/2026-12-23-2151-901e-map", vec!["assets/shot.png".to_string(), "index.html".to_string()]),
+            ("outputs/2026-12-20-1012-77aa-grocery", vec!["data/prices.csv".to_string()]),
+        ]);
+        assert!(found[0].modified > found[1].modified);
+        assert!(list_outputs(&root.join("missing")).is_empty());
     }
 
     #[test]

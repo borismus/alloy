@@ -336,21 +336,44 @@ fn changed_files(dir: &Path, since: std::time::SystemTime) -> Vec<String> {
 }
 
 /// The line that ends a turn's reply when it changed files in `/out`: each
-/// one a link the app shows as a chip that opens it.
+/// one a link the app shows as a chip that opens it. A page is what the turn
+/// made, so it stands for the rest: its scripts, styles and data are "and N
+/// more files", a link to the folder that opens on the page.
 fn files_line(output: &str, files: &[String]) -> Option<String> {
     const SHOWN: usize = 12;
     if files.is_empty() {
         return None;
     }
+    let link = |f: &str| format!("[{}](<vault:{output}/{f}>)", f.replace(['[', ']', '<', '>'], ""));
+    if let Some(page) = main_page(files) {
+        let mut line = format!("{FILES_PREFIX}{}", link(page));
+        match files.len() - 1 {
+            0 => {}
+            1 => line += &format!(" · [and 1 more file](<vault:{output}>)"),
+            n => line += &format!(" · [and {n} more files](<vault:{output}>)"),
+        }
+        return Some(line);
+    }
     let mut links: Vec<String> = files
         .iter()
         .take(SHOWN)
-        .map(|f| format!("[{}](<vault:{output}/{f}>)", f.replace(['[', ']', '<', '>'], "")))
+        .map(|f| link(f))
         .collect();
     if files.len() > SHOWN {
         links.push(format!("[{} more](<vault:{output}>)", files.len() - SHOWN));
     }
     Some(format!("{FILES_PREFIX}{}", links.join(" · ")))
+}
+
+/// The page among a turn's files, at the top of `/out`: `index.html`, else
+/// the first page there. As the app's `mainFile` picks it.
+fn main_page(files: &[String]) -> Option<&str> {
+    let top = || files.iter().map(String::as_str).filter(|f| !f.contains('/'));
+    let is_page = |f: &&str| {
+        let lower = f.to_ascii_lowercase();
+        lower.ends_with(".html") || lower.ends_with(".htm")
+    };
+    top().find(|f| f.eq_ignore_ascii_case("index.html")).or_else(|| top().find(is_page))
 }
 
 /// How the files line starts. `crate::threads` keeps it in the parent's notice.
