@@ -1,14 +1,14 @@
+import type React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { readDir, readTextFile, stat, writeTextFile } from '@tauri-apps/plugin-fs';
 import { openUrl } from '@tauri-apps/plugin-opener';
-import { OutputViewer } from './OutputViewer';
-import { OutputsView } from './OutputsView';
+import { OutputView } from './OutputView';
 import { MarkdownContent } from './MarkdownContent';
 import { FileOpenerContext } from '../contexts/FileOpenerContext';
 import {
-  displayName, fileKind, formatSize, kindLabel, listFiles, mainFile, outputFolderOf, storageJson, storagePath,
-  threadFor, vaultRawUrl,
+  describeOutput, displayName, fileKind, formatSize, isPageOutput, kindLabel, listFiles, mainFile, outputFolderOf,
+  storageJson, storagePath, threadFor, vaultRawUrl,
 } from '../services/vaultFiles';
 
 vi.mock('@tauri-apps/plugin-opener', () => ({ openUrl: vi.fn() }));
@@ -25,13 +25,12 @@ function mockFolder() {
       case '/outputs/2026-12-23-2151-901e-seattle-date-night-map': return [entry('places.json'), entry('index.html'), entry('assets', true)];
       case '/outputs/2026-12-23-2151-901e-seattle-date-night-map/assets': return [entry('shot.png')];
       case '/outputs/2026-12-20-1012-77aa-grocery-price-tracker': return [entry('prices.csv'), entry('chart.png')];
+      case '/outputs/site': return [entry('index.html'), entry('app.js'), entry('style.css')];
       default: return [];
     }
   });
   vi.mocked(stat).mockResolvedValue({ isDirectory: false, isFile: true, size: 2048, mtime: null } as Awaited<ReturnType<typeof stat>>);
 }
-
-const MAP = 'outputs/2026-12-23-2151-901e-seattle-date-night-map';
 
 beforeEach(() => {
   vi.mocked(readDir).mockReset();
@@ -54,6 +53,16 @@ describe('vault file helpers', () => {
       ? [entry('index.html'), entry('.index.html.storage.json'), entry('assets', true), entry('elsewhere', true, true)]
       : [entry('shot.png')]));
     expect(await listFiles('outputs/t')).toEqual(['assets/shot.png', 'index.html']);
+  });
+
+  it('tells a page and its supporting files from files that are each a result', () => {
+    expect(isPageOutput(['app.js', 'index.html', 'style.css'])).toBe(true);
+    expect(describeOutput(['app.js', 'index.html', 'style.css'])).toBe('Web page');
+    expect(isPageOutput(['chart.png', 'report.md'])).toBe(false);
+    expect(describeOutput(['chart.png', 'report.md', 'data.csv'])).toBe('chart.png and 2 more');
+    expect(describeOutput(['report.md'])).toBe('report.md');
+    // A page in a subfolder isn't the output's own.
+    expect(isPageOutput(['site/index.html'])).toBe(false);
   });
 
   it('names a folder for the conversation it was made in', () => {
@@ -124,32 +133,62 @@ describe('file chips', () => {
   });
 });
 
-describe('OutputViewer', () => {
-  it('shows the file it was opened on, among its folder\'s others', async () => {
+const view = (props: Partial<React.ComponentProps<typeof OutputView>> = {}) => {
+  const onSelectFile = vi.fn();
+  const onOpenThread = vi.fn();
+  const utils = render(
+    <OutputView folder="outputs/site" onSelectFile={onSelectFile} onOpenThread={onOpenThread} {...props} />,
+  );
+  return { ...utils, onSelectFile, onOpenThread };
+};
+
+describe('OutputView', () => {
+  it('shows a page as the output, its other files under a menu, and leads back to its thread', async () => {
     mockFolder();
-    const onSelect = vi.fn();
-    render(<OutputViewer path={`${MAP}/places.json`} title="Seattle date night map" sheet={false} onSelect={onSelect} onClose={vi.fn()} />);
-    const files = await screen.findByRole('radiogroup', { name: 'Files' });
-    expect([...files.querySelectorAll('button')].map(b => b.textContent)).toEqual(['assets/shot.png', 'index.html', 'places.json']);
-    expect(await screen.findByText('places.json · 2.0 KB')).toBeTruthy();
-    expect(screen.getByRole('heading', { name: 'Seattle date night map' })).toBeTruthy();
-    fireEvent.click(screen.getByRole('radio', { name: 'index.html' }));
-    expect(onSelect).toHaveBeenCalledWith(`${MAP}/index.html`);
+    const { container, onSelectFile, onOpenThread } = view({ title: 'Tiny site', threadId: '2026-12-23-2151-901e' });
+    await vi.waitFor(() => expect(container.querySelector('iframe')?.getAttribute('src')).toBe('/api/vault/raw/outputs/site/index.html'));
+    expect(screen.getByRole('heading', { name: 'Tiny site' })).toBeTruthy();
+    // No tabs: the scripts and styles aren't results of their own.
+    expect(screen.queryByRole('radiogroup', { name: 'Files' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Files (3)' }));
+    const items = await screen.findAllByRole('menuitem');
+    expect(items.map(i => i.textContent)).toEqual(['app.js', 'index.htmlShowing', 'style.css']);
+    fireEvent.click(items[0]);
+    expect(onSelectFile).toHaveBeenCalledWith('outputs/site/app.js');
+
+    expect(document.querySelector('.item-header-subtitle')!.textContent).toBe('Output of Tiny site');
+    fireEvent.click(screen.getByRole('link', { name: 'Tiny site' }));
+    expect(onOpenThread).toHaveBeenCalledWith('2026-12-23-2151-901e');
   });
 
-  it('opens a folder on its main file, its page', async () => {
+  it('shows a page\'s file when asked, still under its page\'s menu', async () => {
     mockFolder();
-    const { container } = render(<OutputViewer path={MAP} sheet={false} onSelect={vi.fn()} onClose={vi.fn()} />);
-    await vi.waitFor(() => expect(container.querySelector('iframe')?.getAttribute('src')).toBe(`/api/vault/raw/${MAP}/index.html`));
-    // Named for the folder when it isn't given its thread's title.
-    expect(screen.getByRole('heading', { name: 'Seattle date night map' })).toBeTruthy();
+    const { container } = view({ file: 'outputs/site/app.js' });
+    await vi.waitFor(() => expect(container.querySelector('.files-code')).not.toBeNull());
+    expect(readTextFile).toHaveBeenCalledWith('/outputs/site/app.js');
+    expect(screen.getByRole('button', { name: 'Files (3)' })).toBeTruthy();
+    // Named for its folder without a thread, and no way back to one.
+    expect(screen.getByRole('heading', { name: 'site' })).toBeTruthy();
+    expect(document.querySelector('.item-header-subtitle')).toBeNull();
+  });
+
+  it('gives each file a tab when there\'s no page', async () => {
+    mockFolder();
+    const { onSelectFile } = view({ folder: 'outputs/2026-12-20-1012-77aa-grocery-price-tracker' });
+    const tabs = await screen.findByRole('radiogroup', { name: 'Files' });
+    expect([...tabs.querySelectorAll('[role="radio"]')].map(b => b.textContent)).toEqual(['chart.png', 'prices.csv']);
+    // Its picture is its main file.
+    expect(screen.getByRole('radio', { name: 'chart.png' }).getAttribute('aria-checked')).toBe('true');
+    expect(screen.queryByRole('button', { name: /^Files/ })).toBeNull();
+    fireEvent.click(screen.getByRole('radio', { name: 'prices.csv' }));
+    expect(onSelectFile).toHaveBeenCalledWith('outputs/2026-12-20-1012-77aa-grocery-price-tracker/prices.csv');
   });
 
   it('runs a page sandboxed and saves only what its own frame posts', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     vi.mocked(readDir).mockResolvedValue([entry('index.html')]);
     vi.mocked(stat).mockResolvedValue({ isDirectory: false, isFile: true, size: 1, mtime: null } as Awaited<ReturnType<typeof stat>>);
-    const { container } = render(<OutputViewer path="outputs/t/index.html" sheet={false} onSelect={vi.fn()} onClose={vi.fn()} />);
+    const { container } = view({ folder: 'outputs/t' });
     const frame = await vi.waitFor(() => {
       const f = container.querySelector('iframe');
       if (!f) throw new Error('no frame yet');
@@ -171,64 +210,13 @@ describe('OutputViewer', () => {
   it('opens a page, but nothing else, in the browser', async () => {
     vi.mocked(readDir).mockResolvedValue([entry('my page.html'), entry('notes.md')]);
     vi.mocked(stat).mockResolvedValue({ isDirectory: false, isFile: true, size: 1, mtime: null } as Awaited<ReturnType<typeof stat>>);
-    render(<OutputViewer path="outputs/t/my page.html" sheet={false} onSelect={vi.fn()} onClose={vi.fn()} />);
+    view({ folder: 'outputs/t' });
     fireEvent.click(await screen.findByRole('button', { name: 'Open in browser' }));
     expect(openUrl).toHaveBeenCalledWith('/api/vault/raw/outputs/t/my%20page.html');
     cleanup();
 
-    render(<OutputViewer path="outputs/t/notes.md" sheet={false} onSelect={vi.fn()} onClose={vi.fn()} />);
-    await screen.findByText(/^notes\.md · /);
+    const { container } = view({ folder: 'outputs/t', file: 'outputs/t/notes.md' });
+    await vi.waitFor(() => expect(container.querySelector('.files-doc')).not.toBeNull());
     expect(screen.queryByRole('button', { name: 'Open in browser' })).toBeNull();
-  });
-
-  it('on a phone, is a sheet that closes on a tap outside it and leads to all outputs', async () => {
-    mockFolder();
-    const onClose = vi.fn();
-    const onAllOutputs = vi.fn();
-    const { container } = render(
-      <OutputViewer path={`${MAP}/index.html`} sheet onSelect={vi.fn()} onClose={onClose} onAllOutputs={onAllOutputs} />,
-    );
-    await screen.findByText('index.html · 2.0 KB');
-    fireEvent.click(screen.getByRole('button', { name: 'All outputs' }));
-    expect(onAllOutputs).toHaveBeenCalled();
-    fireEvent.click(screen.getByText('index.html · 2.0 KB'));
-    expect(onClose).not.toHaveBeenCalled();
-    fireEvent.click(container.querySelector('.output-sheet-backdrop')!);
-    expect(onClose).toHaveBeenCalledTimes(1);
-  });
-});
-
-describe('OutputsView', () => {
-  it('lists what each VM thread made, newest first, named for its thread', async () => {
-    mockFolder();
-    const onOpen = vi.fn();
-    const onOpenThread = vi.fn();
-    const conversations = [
-      { id: '2026-12-23-2151-901e', title: 'Date night map', created: '2026-12-23T21:51:00Z' },
-      { id: '2026-12-20-1012-77aa', title: 'Grocery prices', created: '2026-12-20T10:12:00Z' },
-    ];
-    render(<OutputsView conversations={conversations} onOpen={onOpen} onOpenThread={onOpenThread} />);
-    const list = await screen.findByRole('list', { name: 'Outputs' });
-    expect([...list.querySelectorAll('h3')].map(h => h.textContent)).toEqual(['Date night map', 'Grocery prices', 'demo-task']);
-
-    const map = screen.getByRole('listitem', { name: 'Date night map' });
-    // Its page first, as what it made, then the rest.
-    await vi.waitFor(() => expect(map.textContent).toContain('index.htmlWeb page'));
-    expect([...map.querySelectorAll('.outputs-card-files button')].map(b => b.textContent)).toEqual([
-      'index.htmlWeb page', 'assets/shot.png', 'places.json',
-    ]);
-    fireEvent.click(screen.getByText('places.json'));
-    expect(onOpen).toHaveBeenCalledWith(`${MAP}/places.json`);
-    fireEvent.click(map.querySelector('.outputs-card-head button')!);
-    expect(onOpenThread).toHaveBeenCalledWith('2026-12-23-2151-901e');
-
-    // A folder no thread is named for has no way back.
-    expect(screen.getByRole('listitem', { name: 'demo-task' }).querySelector('.outputs-card-head button')).toBeNull();
-  });
-
-  it('says when nothing has been made yet', async () => {
-    vi.mocked(readDir).mockRejectedValue(new Error('no outputs folder'));
-    render(<OutputsView conversations={[]} onOpen={vi.fn()} onOpenThread={vi.fn()} />);
-    expect(await screen.findByText('Nothing made yet')).toBeTruthy();
   });
 });

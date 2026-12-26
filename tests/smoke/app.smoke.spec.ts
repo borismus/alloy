@@ -663,7 +663,9 @@ test('the row menu opens at its button', async ({ page }) => {
   await expect(menu).toBeVisible();
   const t = (await trigger.boundingBox())!;
   const m = (await menu.boundingBox())!;
-  expect(Math.abs(m.y - (t.y + t.height / 2))).toBeLessThan(80);
+  // Below the button, or above it near the window's bottom edge.
+  const mid = t.y + t.height / 2;
+  expect(Math.min(Math.abs(m.y - mid), Math.abs(m.y + m.height - mid))).toBeLessThan(80);
   await page.keyboard.press('Escape');
   await expect(menu).toBeHidden();
 });
@@ -802,21 +804,24 @@ test('a local model keeps its Local tag while its host is unreachable', async ({
   await expect(cloudRow.getByText('Local', { exact: true })).toHaveCount(0);
 });
 
-test('a VM thread\'s page opens over the thread, runs locked down, and keeps its data in the vault', async ({ page }) => {
+test('a VM thread\'s page is an output in the list, runs locked down, and keeps its data in the vault', async ({ page }) => {
   const vault = process.env.ALLOY_SMOKE_VAULT!;
   const stored = join(vault, 'outputs/2024-01-19-0910-hh07-trip-counter/.index.html.storage.json');
   await unlink(stored).catch(() => {});
+  const header = page.locator('.item-header');
 
-  // The sidebar has no Files button: a VM thread's files open from the thread.
+  // There is no Files button: what a VM thread made is in the list.
   await expect(page.getByRole('button', { name: 'Files', exact: true })).toHaveCount(0);
-  await page.locator('.timeline-item', { hasText: 'Trip counter' }).click();
+  const output = page.locator('.timeline-item.output', { hasText: 'Trip counter' });
+  await expect(output.getByText('Output', { exact: true })).toBeVisible();
+  await expect(output).toContainText('Web page');
+
+  // A chip in the thread opens it in the main view.
+  await page.locator('.timeline-item.conversation', { hasText: 'Trip counter' }).click();
   const chip = page.locator('.markdown-content .file-chip', { hasText: 'index.html' });
   await chip.click();
-
-  const viewer = page.getByRole('region', { name: 'Files from Trip counter' });
-  await expect(viewer).toBeVisible();
-  // Beside the thread, or over it on a phone: the thread is still open.
-  await expect(page.locator('.item-header h2')).toHaveText('Trip counter');
+  await expect(header.locator('h2')).toHaveText('Trip counter');
+  await expect(header.locator('.item-header-subtitle')).toHaveText('Output of Trip counter');
   const frame = page.frameLocator('iframe.files-frame');
   await expect(frame.locator('#count')).toHaveText('count 0');
   await expect(frame.locator('#api')).toHaveText('api blocked');
@@ -825,9 +830,8 @@ test('a VM thread\'s page opens over the thread, runs locked down, and keeps its
   await expect(frame.locator('#count')).toHaveText('saved 1');
   await expect.poll(async () => readFile(stored, 'utf8').catch(() => '')).toBe('{"count":"1"}');
 
-  // Closed, it leaves the thread as it was; opened again, the page has what it saved.
-  await viewer.getByRole('button', { name: 'Close' }).click();
-  await expect(viewer).toHaveCount(0);
+  // Back returns to the thread, on a phone too; opened again, the page has what it saved.
+  await header.getByRole('button', { name: 'Go back' }).click();
   await expect(chip).toBeVisible();
   await chip.click();
   await expect(frame.locator('#count')).toHaveText('count 1');
@@ -835,7 +839,7 @@ test('a VM thread\'s page opens over the thread, runs locked down, and keeps its
   // In a browser tab of its own, it's just as locked down, with what it saved.
   const [tab] = await Promise.all([
     page.context().waitForEvent('page'), // noopener: not this page's popup
-    viewer.getByRole('button', { name: 'Open in browser' }).click(),
+    page.getByRole('button', { name: 'Open in browser' }).click(),
   ]);
   await expect(tab.locator('#count')).toHaveText('count 1');
   await expect(tab.locator('#api')).toHaveText('api blocked');
@@ -844,20 +848,13 @@ test('a VM thread\'s page opens over the thread, runs locked down, and keeps its
   await tab.close();
   await unlink(stored).catch(() => {});
 
-  // From there, everything VM threads made, each leading back to its thread.
-  await viewer.getByRole('button', { name: 'All outputs' }).click();
-  await expect(page.locator('.item-header h2')).toHaveText('Outputs');
-  const card = page.getByRole('listitem', { name: 'Trip counter' });
-  await expect(card.getByRole('button', { name: /index\.html/ })).toBeVisible();
-  await card.getByRole('button', { name: /index\.html/ }).click();
-  await expect(page.getByRole('region', { name: 'Files from Trip counter' })).toBeVisible();
-  await page.getByRole('region', { name: 'Files from Trip counter' }).getByRole('button', { name: 'Close' }).click();
-  await card.getByRole('button', { name: 'Open thread' }).click();
-  await expect(page.locator('.item-header h2')).toHaveText('Trip counter');
+  // It leads back to the thread that made it.
+  await header.getByRole('link', { name: 'Trip counter' }).click();
+  await expect(header.locator('.item-header-subtitle')).toHaveText('VM thread from Trip planning');
 });
 
 test('a VM thread is marked as one in the list, and its header reads like any thread\'s', async ({ page }) => {
-  const row = page.locator('.timeline-item', { hasText: 'Trip counter' });
+  const row = page.locator('.timeline-item.conversation', { hasText: 'Trip counter' });
   await expect(row.getByText('VM', { exact: true })).toBeVisible();
   await expect(page.locator('.timeline-item', { hasText: 'Trip planning' }).getByText('VM', { exact: true })).toHaveCount(0);
 

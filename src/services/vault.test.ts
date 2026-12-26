@@ -531,6 +531,22 @@ messages: []
   });
 
   describe('buildTimeline', () => {
+    it('names an output for its thread and dates it by its newest file', () => {
+      const thread = {
+        id: '2026-12-23-2151-901e', title: 'Seattle date night map', model: 'claude-cli/opus',
+        created: '2026-12-23T21:51:00Z', updated: '2026-12-23T22:00:00Z', messages: [],
+      };
+      const items = vaultService.buildTimeline([thread], [], [], [
+        { folder: 'outputs/2026-12-23-2151-901e-seattle-date-night-map', files: ['index.html'], modified: 1766530000000 },
+        { folder: 'outputs/demo-task', files: ['a.md'], modified: 1 },
+      ]);
+      const outputs = items.filter(i => i.type === 'output');
+      expect(outputs.map(o => [o.id, o.title, o.lastUpdated, o.threadId])).toEqual([
+        ['outputs/2026-12-23-2151-901e-seattle-date-night-map', 'Seattle date night map', 1766530000000, '2026-12-23-2151-901e'],
+        ['outputs/demo-task', 'demo-task', 1, undefined],
+      ]);
+    });
+
     const makeTask = (overrides: Partial<ScheduledTask>): ScheduledTask => ({
       id: 'task-1',
       created: '2024-01-01T00:00:00Z',

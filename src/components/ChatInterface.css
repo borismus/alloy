@@ -390,8 +390,6 @@
   max-height: min(200px, calc(var(--app-height, 100dvh) * 0.35));
   overflow-y: auto;
   min-height: 48px;
-  /* Beside a file panel the row is narrow: the picker gives way first. */
-  min-width: 8rem;
   scrollbar-width: thin;
   scrollbar-color: var(--color-scrollbar) transparent;
 }
@@ -878,7 +876,7 @@
   line-height: 1;
 }
 
-/* A file a VM thread made, linked under its reply: opens beside the thread. */
+/* A file a VM thread made, linked under its reply: opens its output. */
 .markdown-content .file-chip {
   display: inline-flex;
   align-items: center;
@@ -915,4 +913,16 @@
 
 .markdown-content a.file-chip:hover {
   background: var(--color-surface-hover);
+}
+
+/* "and 3 more files": the rest of a page's output, as a plain link. */
+.markdown-content .file-chip--folder {
+  padding-left: var(--space-1);
+  border-color: transparent;
+  color: var(--color-accent-strong);
+  font-weight: 500;
+}
+
+.markdown-content .file-chip--folder .files-icon {
+  display: none;
 }

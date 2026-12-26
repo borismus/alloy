@@ -15,7 +15,8 @@ import { useTextareaProps } from '../utils/textareaProps';
 import { isLocalModel, modelDisplayName } from '../utils/models';
 import { useRunningTaskIds } from '../hooks/useRunningTaskIds';
 import { useProviderLocalities } from '../contexts/ProviderLocalityContext';
-import { AlloyDialog, Badge, Button, DialogActions, DialogBody, IconButton, LockIcon, NoteIcon, SearchField, SegmentedControl, SkillIcon, TaskIcon, TextField, VmIcon } from './ui';
+import { AlloyDialog, Badge, Button, DialogActions, DialogBody, IconButton, LockIcon, NoteIcon, SearchField, SegmentedControl, SkillIcon, TaskIcon, TextField, VmIcon, OutputIcon } from './ui';
+import { describeOutput } from '../services/vaultFiles';
 import { isSkillFile } from '../utils/noteNames';
 import { isVmThread, VM_THREAD_HINT } from '../utils/vmThread';
 import { HeaderActions } from './HeaderActions';
@@ -377,7 +378,7 @@ export const Sidebar = forwardRef<SidebarHandle, SidebarProps>(function Sidebar(
           danger: true,
           separatorBefore: menuItems.length > 0,
           action: () => {
-            setDeletingItem({ type: item.type, id: item.id });
+            if (item.type !== 'output') setDeletingItem({ type: item.type, id: item.id });
           }
         });
       }
@@ -417,6 +418,7 @@ export const Sidebar = forwardRef<SidebarHandle, SidebarProps>(function Sidebar(
         if (activeFilter === 'notes' && (item.type !== 'note' || isSkill)) return false;
         if (activeFilter === 'skills' && !isSkill) return false;
         if (activeFilter === 'tasks' && item.type !== 'task') return false;
+        if (activeFilter === 'outputs' && item.type !== 'output') return false;
       }
 
       // Apply search filter
@@ -439,7 +441,7 @@ export const Sidebar = forwardRef<SidebarHandle, SidebarProps>(function Sidebar(
         }
 
         // Server-side full-text hit (conversation transcripts, note bodies).
-        if (item.type !== 'task' && serverMatches.has(vaultSearchHitKey(item.type, item.id))) return true;
+        if (item.type !== 'task' && item.type !== 'output' && serverMatches.has(vaultSearchHitKey(item.type, item.id))) return true;
 
         if (!matchesTitle && !matchesId && !matchesPreview && !matchesContent) return false;
       }
@@ -467,7 +469,7 @@ export const Sidebar = forwardRef<SidebarHandle, SidebarProps>(function Sidebar(
   );
 
   const renderSearchSnippet = (item: TimelineItem) => {
-    if (!searchQuery.trim() || item.type === 'task') return null;
+    if (!searchQuery.trim() || item.type === 'task' || item.type === 'output') return null;
     const match = serverMatches.get(vaultSearchHitKey(item.type, item.id));
     return match ? <div className="item-search-snippet">{highlightMatches(match.snippet)}</div> : null;
   };
@@ -500,6 +502,8 @@ export const Sidebar = forwardRef<SidebarHandle, SidebarProps>(function Sidebar(
             )}
           </>
         );
+      case 'output':
+        return <Badge tone="neutral" icon={<OutputIcon />} title="What a VM thread made">Output</Badge>;
       default:
         return null;
     }
@@ -537,6 +541,7 @@ export const Sidebar = forwardRef<SidebarHandle, SidebarProps>(function Sidebar(
             { id: 'notes', label: 'Notes' },
             { id: 'tasks', label: 'Tasks' },
             { id: 'skills', label: 'Skills' },
+            { id: 'outputs', label: 'Outputs' },
           ]}
         />
       </div>
@@ -567,19 +572,21 @@ export const Sidebar = forwardRef<SidebarHandle, SidebarProps>(function Sidebar(
               onClick={() => handleSelectItem(item)}
               onContextMenu={(e) => handleContextMenu(e, item)}
             >
+              {item.type !== 'output' && (
               <span className="item-menu-btn">
-                <IconButton
-                  label="More actions"
-                  size="compactIcon"
-                  onPress={() => void openItemMenu(item)}
-                >
-                  <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                    <circle cx="5" cy="12" r="1.8" />
-                    <circle cx="12" cy="12" r="1.8" />
-                    <circle cx="19" cy="12" r="1.8" />
-                  </svg>
-                </IconButton>
-              </span>
+                  <IconButton
+                    label="More actions"
+                    size="compactIcon"
+                    onPress={() => void openItemMenu(item)}
+                  >
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                      <circle cx="5" cy="12" r="1.8" />
+                      <circle cx="12" cy="12" r="1.8" />
+                      <circle cx="19" cy="12" r="1.8" />
+                    </svg>
+                  </IconButton>
+                </span>
+              )}
               <div className="item-preview">
                 <span className="item-title">
                   {highlightMatches(item.title)}
@@ -629,6 +636,9 @@ export const Sidebar = forwardRef<SidebarHandle, SidebarProps>(function Sidebar(
                   <span className="item-model" title={item.task.model}>
                     {getModelDisplayName(item.task.model)}
                   </span>
+                )}
+                {item.type === 'output' && item.output && (
+                  <span className="item-model">{describeOutput(item.output.files)}</span>
                 )}
               </div>
             </div>

@@ -2,7 +2,8 @@ import { open } from '@tauri-apps/plugin-dialog';
 import { readTextFile, writeTextFile, exists, mkdir, readDir, remove, readFile, writeFile, stat } from '@tauri-apps/plugin-fs';
 import { join } from '@tauri-apps/api/path';
 import * as yaml from 'js-yaml';
-import { Conversation, Config, Attachment, ProviderType, formatModelId, NoteInfo, ScheduledTask, TimelineItem } from '../types';
+import { Conversation, Config, Attachment, ProviderType, formatModelId, NoteInfo, OutputInfo, ScheduledTask, TimelineItem } from '../types';
+import { displayName, threadFor } from './vaultFiles';
 import { getApiBase, getAuthHeadersForApi } from './server-streaming';
 import { isSkillFile, noteDisplayName, skillFilename } from '../utils/noteNames';
 
@@ -889,9 +890,25 @@ export class VaultService {
   buildTimeline(
     conversations: Conversation[],
     notes: NoteInfo[],
-    tasks: ScheduledTask[]
+    tasks: ScheduledTask[],
+    outputs: OutputInfo[] = [],
   ): TimelineItem[] {
     const items: TimelineItem[] = [];
+
+    // What VM threads made, each named for its thread and dated by its
+    // newest file, so it rises when the thread makes something new.
+    for (const output of outputs) {
+      const name = output.folder.split('/').pop() || output.folder;
+      const thread = threadFor(name, conversations);
+      items.push({
+        type: 'output',
+        id: output.folder,
+        title: thread?.title || displayName(name, true).title,
+        lastUpdated: output.modified,
+        output,
+        threadId: thread?.id,
+      });
+    }
 
     // Add conversations
     for (const conv of conversations) {

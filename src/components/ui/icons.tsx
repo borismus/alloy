@@ -23,6 +23,16 @@ export function NoteIcon() {
   );
 }
 
+/** A window: what a VM thread made, most often a page. */
+export function OutputIcon() {
+  return (
+    <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <rect x="3" y="4" width="18" height="16" rx="2" />
+      <path d="M3 9h18" />
+    </svg>
+  );
+}
+
 /** Clock: a scheduled task. */
 export function TaskIcon() {
   return (

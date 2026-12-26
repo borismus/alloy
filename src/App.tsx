@@ -14,16 +14,16 @@ import { useStreamingContext, StreamingProvider } from './contexts/StreamingCont
 import { MessageQueueProvider } from './contexts/MessageQueueContext';
 import { TaskProvider } from './contexts/TaskContext';
 import { HeaderActionsProvider } from './contexts/HeaderActionsContext';
-import { Conversation, Config, Message, ProviderType, ModelInfo, Attachment, NoteInfo, TimelineFilter, TimelineItem, ScheduledTask } from './types';
+import { Conversation, Config, Message, ProviderType, ModelInfo, Attachment, NoteInfo, OutputInfo, TimelineFilter, TimelineItem, ScheduledTask } from './types';
 import { useSendMessage } from './hooks/useSendMessage';
 import { VaultSetup } from './components/VaultSetup';
 import { ChatInterface, ChatInterfaceHandle } from './components/ChatInterface';
 import { Sidebar, SidebarHandle } from './components/Sidebar';
 import { Settings } from './components/Settings';
 import { NoteViewer } from './components/NoteViewer';
-import { OutputViewer } from './components/OutputViewer';
-import { OutputsView } from './components/OutputsView';
-import { outputFolderOf, threadFor } from './services/vaultFiles';
+import { OutputView } from './components/OutputView';
+import { loadOutputs, outputFolderOf, threadFor } from './services/vaultFiles';
+import { isVmThread } from './utils/vmThread';
 import { FileOpenerContext } from './contexts/FileOpenerContext';
 import { FindInConversation, FindInConversationHandle } from './components/FindInConversation';
 // MobileNewConversation removed - ChatInterface handles both new and existing conversations
@@ -742,13 +742,30 @@ function AppContent() {
     };
   }, [config]);
 
+  // What VM threads made: read again whenever one of them has a new turn,
+  // which is when its files change.
+  const [outputs, setOutputs] = useState<OutputInfo[]>([]);
+  const vmTurns = useMemo(
+    () => conversations.filter(isVmThread).map(c => `${c.id}@${c.updated}`).join(),
+    [conversations],
+  );
+  useEffect(() => {
+    let current = true;
+    loadOutputs().then(found => { if (current) setOutputs(found); }, () => {});
+    return () => { current = false; };
+  }, [vmTurns]);
+
   // Build unified timeline whenever data changes
   useEffect(() => {
-    setTimelineItems(vaultService.buildTimeline(conversations, [...notes, ...skillNotes], tasks));
-  }, [conversations, notes, skillNotes, tasks]);
+    setTimelineItems(vaultService.buildTimeline(conversations, [...notes, ...skillNotes], tasks, outputs));
+  }, [conversations, notes, skillNotes, tasks, outputs]);
 
   // Compute selected item ID for sidebar highlighting
   const selectedItemId = selectedItem?.id ?? null;
+
+  // On a phone, Back from an output opened from a file chip returns to the
+  // thread; from one opened in the list, to the list.
+  const [chipOutput, setChipOutput] = useState<string | null>(null);
 
   // Handle selecting an item from the timeline
   const handleSelectItem = useCallback(async (item: TimelineItem) => {
@@ -765,6 +782,9 @@ function AppContent() {
       }, 0);
     } else if (item.type === 'task') {
       navigateTo({ type: 'task', id: item.id });
+    } else if (item.type === 'output') {
+      setChipOutput(null);
+      navigateTo({ type: 'output', id: item.id });
     }
 
     // Clear draft conversation when switching away from it
@@ -1073,22 +1093,25 @@ function AppContent() {
     }
   }, [isMobile, mobileView, selectedItem, config, availableModels.length]);
 
-  // A VM thread's file opens where it was linked from: beside it on a
-  // desktop, a sheet over it on a phone. Opening something else closes it.
-  const [opened, setOpened] = useState<{ path: string; from: string | null } | null>(null);
-  const openedFile = opened && opened.from === selectedItemId ? opened.path : null;
-  const handleOpenFile = useCallback((path: string) => setOpened({ path, from: selectedItemId }), [selectedItemId]);
-  const handleAllOutputs = useCallback(() => {
+  // A file chip opens its thread's output, on that file, in the main view;
+  // Back returns to the thread.
+  const handleOpenFile = useCallback((path: string) => {
+    const folder = outputFolderOf(path);
     setDraftConversation(null);
     setNoteContent(null);
-    navigateTo({ type: 'outputs', id: '' });
+    setChipOutput(folder);
+    navigateTo({ type: 'output', id: folder, file: path === folder ? undefined : path });
     if (isMobile) setMobileView('conversation');
   }, [navigateTo, isMobile]);
-  const openedFileTitle = useMemo(() => {
-    if (!openedFile) return undefined;
-    const folder = outputFolderOf(openedFile).split('/').pop() || '';
-    return threadFor(folder, conversations)?.title;
-  }, [openedFile, conversations]);
+  const selectedOutput = useMemo(() => {
+    if (selectedItem?.type !== 'output') return null;
+    const thread = threadFor(selectedItem.id.split('/').pop() || '', conversations);
+    return { ...selectedItem, title: thread?.title, threadId: thread?.id };
+  }, [selectedItem, conversations]);
+  // Another of its files: the same place, so Back still leads out of it.
+  const handleSelectOutputFile = useCallback((file: string) => {
+    if (selectedItem?.type === 'output') setSelectedItem({ ...selectedItem, file });
+  }, [selectedItem, setSelectedItem]);
 
   const handleSelectNote = async (filename: string) => {
     if (!vaultService.getVaultPath()) return;
@@ -1497,12 +1520,16 @@ function AppContent() {
                   }}
                 />
               </React.Suspense>
-            ) : selectedItem?.type === 'outputs' ? (
-              <OutputsView
-                conversations={conversations}
-                onOpen={handleOpenFile}
+            ) : selectedOutput ? (
+              <OutputView
+                key={selectedOutput.id}
+                folder={selectedOutput.id}
+                file={selectedOutput.file}
+                title={selectedOutput.title}
+                threadId={selectedOutput.threadId}
+                onSelectFile={handleSelectOutputFile}
                 onOpenThread={id => handleSelectConversation(id)}
-                onBack={() => setMobileView('list')}
+                onBack={chipOutput === selectedOutput.id && canGoBack ? goBack : () => setMobileView('list')}
                 canGoBack={true}
               />
             ) : selectedItem?.type === 'note' ? (
@@ -1609,10 +1636,14 @@ function AppContent() {
               }}
             />
           </React.Suspense>
-        ) : selectedItem?.type === 'outputs' ? (
-          <OutputsView
-            conversations={conversations}
-            onOpen={handleOpenFile}
+        ) : selectedOutput ? (
+          <OutputView
+            key={selectedOutput.id}
+            folder={selectedOutput.id}
+            file={selectedOutput.file}
+            title={selectedOutput.title}
+            threadId={selectedOutput.threadId}
+            onSelectFile={handleSelectOutputFile}
             onOpenThread={id => handleSelectConversation(id)}
             onBack={goBack}
             canGoBack={canGoBack}
@@ -1662,16 +1693,6 @@ function AppContent() {
       </div>
           </>
         )}
-      {openedFile && (
-        <OutputViewer
-          path={openedFile}
-          title={openedFileTitle}
-          sheet={isMobile}
-          onSelect={handleOpenFile}
-          onClose={() => setOpened(null)}
-          onAllOutputs={selectedItem?.type === 'outputs' ? undefined : handleAllOutputs}
-        />
-      )}
       {showSettings && (
         <Settings
           onClose={() => setShowSettings(false)}

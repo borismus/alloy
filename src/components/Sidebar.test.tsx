@@ -339,6 +339,33 @@ it('lists skills apart from notes under their own filter', () => {
   expect(titles()).toEqual(['Skills to learn']);
 });
 
+it('lists outputs under All, beside their threads, and alone under Outputs', () => {
+  const output: TimelineItem = {
+    type: 'output',
+    id: 'outputs/2026-12-23-2151-901e-seattle-date-night-map',
+    title: 'Seattle date night map',
+    lastUpdated: 3,
+    output: { folder: 'outputs/2026-12-23-2151-901e-seattle-date-night-map', files: ['app.js', 'index.html'], modified: 3 },
+    threadId: '2026-12-23-2151-901e',
+  };
+  const onSelectItem = vi.fn();
+  const { unmount } = renderSidebar({ timelineItems: [output, ITEM], onSelectItem });
+  const row = document.querySelector(`[data-item-id="${output.id}"]`)!;
+  expect(row.textContent).toContain('Output');
+  // A page stands for its scripts and styles.
+  expect(row.textContent).toContain('Web page');
+  // Nothing to rename or delete there.
+  expect(row.querySelector('.item-menu-btn')).toBeNull();
+  fireEvent.click(row);
+  expect(onSelectItem).toHaveBeenCalledWith(output);
+  expect(screen.getByText('A searchable conversation')).toBeTruthy();
+  unmount();
+
+  renderSidebar({ timelineItems: [output, ITEM], activeFilter: 'outputs' });
+  expect(screen.getByText('Seattle date night map')).toBeTruthy();
+  expect(screen.queryByText('A searchable conversation')).toBeNull();
+});
+
 it('badges a VM thread, and only a VM thread, as VM', () => {
   const vmThread: TimelineItem = {
     ...ITEM,

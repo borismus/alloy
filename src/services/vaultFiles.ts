@@ -1,5 +1,7 @@
 import { readDir } from '@tauri-apps/plugin-fs';
 import { getApiBase } from './api/apiBase';
+import { getAuthHeadersForApi } from './server-streaming';
+import type { OutputInfo } from '../types';
 
 /** The URL that serves a vault file as itself, locked down (see `routes::vault_files`). */
 export function vaultRawUrl(path: string): string {
@@ -125,4 +127,26 @@ export function mainFile(files: string[]): string | undefined {
 /** The conversation a folder is named for: its id, then its slug. */
 export function threadFor<T extends { id: string }>(name: string, conversations: T[]): T | undefined {
   return conversations.find(c => name === c.id || name.startsWith(`${c.id}-`));
+}
+
+/** Every VM thread's results, newest first, in one request. */
+export async function loadOutputs(): Promise<OutputInfo[]> {
+  const res = await fetch(`${getApiBase()}/api/outputs`, { headers: getAuthHeadersForApi() });
+  if (!res.ok) throw new Error(`outputs: ${res.status}`);
+  return res.json();
+}
+
+/** An output in a word or two: "Web page" when it has one, else its main file and how many more. */
+export function describeOutput(files: string[]): string {
+  const main = mainFile(files);
+  if (!main) return '';
+  if (fileKind(main) === 'page' && !main.includes('/')) return 'Web page';
+  const more = files.length - 1;
+  return more > 0 ? `${main} and ${more} more` : main;
+}
+
+/** Whether an output is its page: then its other files only support it. */
+export function isPageOutput(files: string[]): boolean {
+  const main = mainFile(files);
+  return !!main && !main.includes('/') && fileKind(main) === 'page';
 }
