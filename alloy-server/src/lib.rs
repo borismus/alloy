@@ -87,10 +87,12 @@ pub fn build_router(state: AppState) -> Router {
         .merge(routes::path::router())
         .merge(routes::watch::router())
         .merge(routes::stream::router())
-        .merge(routes::models::router())
+        // Big JSON that never streams goes compressed: startup alone is about
+        // 1.5 MB, a fifth of that gzipped. Streams stay as they are.
+        .merge(routes::static_files::compressed(routes::models::router()))
         .merge(routes::search::router())
-        .merge(routes::startup::router())
-        .merge(routes::tasks::router())
+        .merge(routes::static_files::compressed(routes::startup::router()))
+        .merge(routes::static_files::compressed(routes::tasks::router()))
         .merge(routes::titles::router())
         .merge(routes::proposal::router())
         .merge(routes::mcp::router())
