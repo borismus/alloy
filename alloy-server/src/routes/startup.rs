@@ -111,7 +111,10 @@ async fn read_header(path: &Path) -> Value {
         .modified()
         .ok()
         .and_then(|t| t.duration_since(std::time::SystemTime::UNIX_EPOCH).ok())
-        .map(|d| d.as_secs_f64() * 1000.0)
+        // Whole milliseconds, as `stat` and the outputs list give them:
+        // the list sorts these against each other, and a fraction made a
+        // file look newer by one path than by another.
+        .map(|d| d.as_millis() as f64)
         .unwrap_or(0.0);
     json!({ "content": content, "mtime": mtime })
 }
@@ -164,6 +167,7 @@ mod tests {
         assert_eq!(files["complete"], json!(true));
         assert_eq!(files["memory"]["content"], json!("# Memory\n"));
         assert!(files["memory"]["mtime"].as_f64().unwrap() > 0.0);
+        assert_eq!(files["memory"]["mtime"].as_f64().unwrap().fract(), 0.0, "whole milliseconds");
 
         let conversations = files["conversations"].as_object().unwrap();
         assert_eq!(conversations.keys().collect::<Vec<_>>(), ["c1-trip.yaml"]);
