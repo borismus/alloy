@@ -125,6 +125,10 @@ struct ClaudeModelOption {
     display_name: String,
     #[serde(default)]
     disabled: bool,
+    /// Lowest first, e.g. low, medium, high, xhigh, max. Claude Code names no
+    /// default level, so an unset effort is Auto: no `--effort` at all.
+    #[serde(default)]
+    supported_effort_levels: Vec<String>,
 }
 
 impl CliClaudeProvider {
@@ -361,6 +365,8 @@ fn parse_model_control_response(event: &Value) -> Result<Vec<DiscoveredModel>, S
                 name,
                 context_window: Some(context_millions.map(|m| m * 1_000_000).unwrap_or(200_000)),
                 is_default,
+                efforts: option.supported_effort_levels,
+                default_effort: None,
             }
         })
         .collect::<Vec<_>>();
@@ -386,6 +392,8 @@ fn parse_model_control_response(event: &Value) -> Result<Vec<DiscoveredModel>, S
                 ),
                 context_window: Some(200_000),
                 is_default: false,
+                efforts: source.efforts.clone(),
+                default_effort: None,
             });
         }
     }
@@ -466,6 +474,14 @@ fn chat_tools(cmd: &mut Command, mcp: Option<&crate::providers::McpBridge>) {
     }
 }
 
+/// The turn's effort, when one is chosen. Without it Claude Code uses its
+/// own setting (Auto in the picker).
+fn effort_arg(cmd: &mut Command, effort: Option<&str>) {
+    if let Some(effort) = effort {
+        cmd.arg("--effort").arg(effort);
+    }
+}
+
 #[async_trait]
 impl Provider for CliClaudeProvider {
     async fn stream(&self, req: StreamRequest) -> anyhow::Result<StreamResult> {
@@ -476,6 +492,7 @@ impl Provider for CliClaudeProvider {
         // Enable extended thinking so the reasoning disclosure has content. Only
         // on the streaming path (chat/tasks/subagents), not title/one-shot calls.
         cmd.env("MAX_THINKING_TOKENS", CLAUDE_THINKING_BUDGET);
+        effort_arg(&mut cmd, req.effort.as_deref());
         cmd.arg("--input-format")
             .arg("stream-json")
             .arg("--output-format")
@@ -1175,6 +1192,17 @@ mod tests {
     }
 
     #[test]
+    fn a_chosen_effort_is_passed_and_auto_passes_none() {
+        let args = |effort| {
+            let mut cmd = Command::new("claude");
+            effort_arg(&mut cmd, effort);
+            cmd.as_std().get_args().map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>()
+        };
+        assert_eq!(args(Some("xhigh")), vec!["--effort", "xhigh"]);
+        assert!(args(None).is_empty());
+    }
+
+    #[test]
     fn disallowed_native_tools_cover_the_dangerous_set() {
         // Regression guard: `Skill` must stay denied so the model uses Alloy's
         // `use_skill` over Claude Code's own skills (which can shell out). Same
@@ -1215,7 +1243,7 @@ mod tests {
                 "response": {"models": [
                     {"value":"default","resolvedModel":"claude-opus-4-8[1m]","displayName":"Default (recommended)","description":"Opus 4.8 with 1M context"},
                     {"value":"opus[1m]","resolvedModel":"claude-opus-4-8[1m]","displayName":"Opus","description":"Opus 4.8 with 1M context"},
-                    {"value":"sonnet","resolvedModel":"claude-sonnet-5","displayName":"Sonnet","description":"Sonnet 5"},
+                    {"value":"sonnet","resolvedModel":"claude-sonnet-5","displayName":"Sonnet","description":"Sonnet 5","supportsEffort":true,"supportedEffortLevels":["low","medium","high","xhigh","max"]},
                     {"value":"blocked","resolvedModel":"claude-blocked-1","displayName":"Blocked","description":"Unavailable","disabled":true}
                 ]}
             }
@@ -1228,24 +1256,30 @@ mod tests {
                     name: "Claude Opus 4.8 · default · 1M".into(),
                     context_window: Some(1_000_000),
                     is_default: true,
+                    ..Default::default()
                 },
                 DiscoveredModel {
                     id: "opus[1m]".into(),
                     name: "Claude Opus 4.8 · 1M".into(),
                     context_window: Some(1_000_000),
                     is_default: false,
+                    ..Default::default()
                 },
                 DiscoveredModel {
                     id: "sonnet".into(),
                     name: "Claude Sonnet 5".into(),
                     context_window: Some(200_000),
                     is_default: false,
+                    efforts: vec!["low".into(), "medium".into(), "high".into(), "xhigh".into(), "max".into()],
+                    // Claude Code names no default level: Auto.
+                    default_effort: None,
                 },
                 DiscoveredModel {
                     id: "opus".into(),
                     name: "Claude Opus 4.8 · latest".into(),
                     context_window: Some(200_000),
                     is_default: false,
+                    ..Default::default()
                 },
             ]
         );

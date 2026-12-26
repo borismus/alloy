@@ -229,6 +229,8 @@ impl ThreadRuntime {
             conversation_id: id.to_string(),
             assistant_message_id: Some(new_message_id()),
             model: spec.model.clone(),
+            // A thread runs at its model's own default effort.
+            effort: None,
             messages: vec![WireMessage {
                 id: Some(message_id),
                 role: "user".into(),

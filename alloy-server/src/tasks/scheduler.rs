@@ -654,6 +654,7 @@ mod tests {
             updated: created.into(),
             title: "t".into(),
             model: "x/y".into(),
+            effort: None,
             enabled: true,
             email: false,
             prompt: "p".into(),

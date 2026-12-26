@@ -281,6 +281,7 @@ impl Harness {
                 conversation_id: id.into(),
                 assistant_message_id: Some("msg-r".into()),
                 model: "claude/opus".into(),
+                effort: None,
                 messages: vec![
                     crate::providers::WireMessage { id: None, role: "user".into(), content: "Add haiku.md".into(), attachments: vec![], sent_at: None },
                     crate::providers::WireMessage { id: None, role: "assistant".into(), content: "Done.".into(), attachments: vec![], sent_at: None },
@@ -708,6 +709,7 @@ fn request() -> (StreamRequest, tokio::sync::watch::Sender<bool>) {
     let req = StreamRequest {
         messages: vec![ChatMessage::User { content: "go".into(), attachments: vec![] }],
         model: "opus".into(),
+        effort: None,
         tools: vec![],
         delta_tx,
         cancel,
@@ -1043,6 +1045,7 @@ async fn escape_a_real_agent_resumes_its_session_and_still_cannot_reach_this_mac
         StreamRequest {
             messages: vec![ChatMessage::User { content: text, attachments: vec![] }],
             model: "haiku".into(),
+            effort: None,
             tools: vec![],
             delta_tx,
             cancel,

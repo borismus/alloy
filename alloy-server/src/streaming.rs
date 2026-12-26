@@ -296,6 +296,9 @@ pub struct StartParams {
     #[serde(rename = "assistantMessageId", default)]
     pub assistant_message_id: Option<String>,
     pub model: String,
+    /// The effort level chosen for this conversation or task, if any.
+    #[serde(default)]
+    pub effort: Option<String>,
     pub messages: Vec<WireMessage>,
     #[serde(rename = "systemPrompt", default)]
     pub system_prompt: Option<String>,
@@ -536,6 +539,11 @@ async fn run_stream(
     let cw = model_cache
         .context_window_for_or_discover(&params.model, &tools.config)
         .await;
+    // Checked against the model's own levels, so a stale or foreign value is
+    // dropped rather than handed to a CLI; unset falls to the model's default.
+    let effort = model_cache
+        .effort_for_or_discover(&params.model, params.effort.as_deref(), &tools.config)
+        .await;
     let prepared = compaction::prepare(
         &messages,
         system_prompt.as_deref(),
@@ -595,6 +603,7 @@ async fn run_stream(
     let loop_req = LoopRequest {
         provider: provider.clone(),
         model: upstream_model.clone(),
+        effort,
         messages,
         tools: offered_tools,
         delta_tx,
@@ -1547,6 +1556,7 @@ mod tests {
                 conversation_id: "conv".into(),
                 assistant_message_id: Some("assistant".into()),
                 model: "work-codex/gpt-account-model".into(),
+                effort: None,
                 messages: vec![user_msg("why is naming broken?")],
                 system_prompt: None,
                 is_first_message: true,
@@ -1649,6 +1659,7 @@ mod tests {
                     conversation_id: format!("{provider_id}-conv"),
                     assistant_message_id: Some("assistant".into()),
                     model: format!("{provider_id}/model"),
+                    effort: None,
                     messages: vec![user_msg("synthesize my notes")],
                     system_prompt: None,
                     is_first_message: false,
@@ -1702,6 +1713,7 @@ mod tests {
                 conversation_id: "conv".into(),
                 assistant_message_id: Some("assistant".into()),
                 model: "test/model".into(),
+                effort: None,
                 messages: vec![user_msg("hello")],
                 system_prompt: None,
                 is_first_message: false,
@@ -1762,6 +1774,7 @@ mod tests {
                 conversation_id: "conv".into(),
                 assistant_message_id: Some("assistant".into()),
                 model: "test/model".into(),
+                effort: None,
                 messages: vec![user_msg("hello")],
                 system_prompt: None,
                 is_first_message: false,
@@ -1888,6 +1901,7 @@ echo '{"type":"result","is_error":false,"result":"Logged back in"}'
                 conversation_id: "task".into(),
                 assistant_message_id: None,
                 model: "test/model".into(),
+                effort: None,
                 messages: vec![user_msg("weekly review")],
                 system_prompt: None,
                 is_first_message: false,
@@ -2165,6 +2179,7 @@ echo '{"type":"result","is_error":false,"result":"Logged back in"}'
             conversation_id: "conv".into(),
             assistant_message_id: None,
             model: "mlx/Qwen3.8-27B-MLX-4bit".into(),
+            effort: None,
             messages: vec![user_msg("my bank balance is 12345"), user_msg("and?")],
             system_prompt: Some("secret system prompt".into()),
             is_first_message: false,

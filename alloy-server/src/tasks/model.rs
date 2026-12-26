@@ -14,6 +14,9 @@ pub struct ScheduledTask {
     pub updated: String,
     pub title: String,
     pub model: String,
+    /// The effort level chosen for the task's model; `None` uses its default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
     pub enabled: bool,
     /// When true, delivered results (completed/triggered) and the first error
     /// in a consecutive failure streak are emailed via the configured Resend
@@ -263,6 +266,7 @@ created: now
 updated: now
 title: Task
 model: mlx/test
+effort: high
 enabled: true
 prompt: Do it
 schedule:
@@ -281,6 +285,8 @@ futureField: keep
             .unwrap();
         let task = load_one(&path).await.unwrap();
         assert_eq!(task.last_run_at.as_deref(), Some("later"));
+        // A task's chosen effort survives the server's own writes.
+        assert_eq!(task.effort.as_deref(), Some("high"));
         let execution = task.execution.unwrap();
         assert_eq!(execution.max_iterations, Some(44));
         assert_eq!(execution.max_output_tokens, Some(20_000));
