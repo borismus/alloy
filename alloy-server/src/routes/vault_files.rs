@@ -1,4 +1,4 @@
-//! `GET /api/vault/raw/{*path}`: a vault file as itself, for the Files view
+//! `GET /api/vault/raw/{*path}`: a vault file as itself, for the file viewer
 //! to show (images, PDFs, downloads) and run (web pages, in a frame).
 //!
 //! Everything served here may have been written by a coding agent
@@ -8,7 +8,7 @@
 //! note from being run as a script, links aren't followed, and `config.yaml`
 //! isn't served. A page's `localStorage` is replaced by one Alloy keeps in the
 //! vault: its data, saved beside it as `.<name>.storage.json`, is written into
-//! the page here, and the page posts each change to the Files view, which
+//! the page here, and the page posts each change to the file viewer, which
 //! saves it.
 
 use std::path::Path;

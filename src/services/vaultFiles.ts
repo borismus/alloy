@@ -1,3 +1,4 @@
+import { readDir } from '@tauri-apps/plugin-fs';
 import { getApiBase } from './api/apiBase';
 
 /** The URL that serves a vault file as itself, locked down (see `routes::vault_files`). */
@@ -35,11 +36,6 @@ export function fileKind(path: string): FileKind {
   if (['mp4', 'webm'].includes(ext)) return 'video';
   if (['txt', 'log', 'json', 'csv', 'yaml', 'yml', 'toml', 'js', 'mjs', 'ts', 'tsx', 'css', 'py', 'rs', 'sh'].includes(ext)) return 'text';
   return 'other';
-}
-
-/** Whether the Files view lists an entry: hidden files, and config.yaml with its keys, aren't. */
-export function isListed(dir: string, name: string): boolean {
-  return !name.startsWith('.') && !(dir === '' && name === 'config.yaml');
 }
 
 /** `2026-12-23-2151-901e-seattle-date-night-map`: a conversation's file stem, as a VM thread's folder is named. */
@@ -81,4 +77,52 @@ export function formatSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(bytes < 10 * 1024 ? 1 : 0)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+/** The folder a VM thread hands its files back in: `outputs/<task>` for anything inside it. */
+export function outputFolderOf(path: string): string {
+  const parts = path.split('/').filter(Boolean);
+  if (parts[0] === 'outputs' && parts.length >= 2) return `outputs/${parts[1]}`;
+  return parts.slice(0, -1).join('/');
+}
+
+/** How deep `listFiles` looks: as deep as a VM thread's files line does. */
+const LIST_DEPTH = 4;
+
+/**
+ * Every file in a vault folder, as paths within it, sorted, without hidden
+ * files (a page's saved data among them) or links.
+ */
+export async function listFiles(folder: string): Promise<string[]> {
+  const found: string[] = [];
+  const walk = async (dir: string, depth: number) => {
+    const entries = await readDir(`/${folder}${dir ? `/${dir}` : ''}`);
+    for (const e of entries) {
+      if (!e.name || e.name.startsWith('.') || e.isSymlink) continue;
+      const rel = dir ? `${dir}/${e.name}` : e.name;
+      if (e.isDirectory) {
+        if (depth < LIST_DEPTH) await walk(rel, depth + 1);
+      } else {
+        found.push(rel);
+      }
+    }
+  };
+  await walk('', 0);
+  return found.sort((a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' }));
+}
+
+/** What a VM thread made, in one file: its page, else its first picture, document or file. */
+export function mainFile(files: string[]): string | undefined {
+  const top = files.filter(f => !f.includes('/'));
+  const pick = (list: string[]) =>
+    list.find(f => f.toLowerCase() === 'index.html')
+    ?? list.find(f => fileKind(f) === 'page')
+    ?? list.find(f => fileKind(f) === 'image')
+    ?? list.find(f => fileKind(f) === 'markdown');
+  return pick(top) ?? top[0] ?? pick(files) ?? files[0];
+}
+
+/** The conversation a folder is named for: its id, then its slug. */
+export function threadFor<T extends { id: string }>(name: string, conversations: T[]): T | undefined {
+  return conversations.find(c => name === c.id || name.startsWith(`${c.id}-`));
 }

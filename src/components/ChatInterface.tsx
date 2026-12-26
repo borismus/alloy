@@ -18,9 +18,8 @@ import { ThreadCostChip } from './ThreadCostChip';
 import { MarkdownContent } from './MarkdownContent';
 import { ChatInputForm, ChatInputFormHandle } from './ChatInputForm';
 import { QueuedMessagesList } from './QueuedMessagesList';
-import { Badge, Button, CopyButton, VmIcon } from './ui';
-import { useFileOpener } from '../contexts/FileOpenerContext';
-import { agentModels, briefText, isVmThread, outputsFolder, VM_THREAD_HINT } from '../utils/vmThread';
+import { Button, CopyButton } from './ui';
+import { agentModels, briefText, isVmThread } from '../utils/vmThread';
 import './ChatInterface.css';
 
 interface UserMessageProps {
@@ -292,21 +291,15 @@ export const ChatInterface = forwardRef<ChatInterfaceHandle, ChatInterfaceProps>
     () => (vm && conversation ? agentModels(conversation.model, availableModels) : availableModels),
     [vm, conversation?.model, availableModels],
   );
-  const filesFolder = useMemo(
-    () => (vm && conversation ? outputsFolder(conversation.messages) : undefined),
-    [vm, conversation?.messages],
-  );
-  const openFile = useFileOpener();
-
-  // Under the title, so it stays in view: what kind of thread this is, the
-  // way back to the conversation that started it, and a VM thread's files.
+  // Under the title, as for any thread: the way back to the conversation
+  // that started it. The sidebar marks which threads are VM threads.
   const parentId = conversation?.parentId;
   const threadSubtitle = conversation && (vm || parentId) ? (
     <span className="thread-subtitle">
-      {vm && <Badge tone="vm" icon={<VmIcon />} title={VM_THREAD_HINT}>VM</Badge>}
+      {vm ? 'VM thread' : 'Thread'}
       {parentId && onNavigateToConversation && (
-        <span className="thread-subtitle-part">
-          {vm ? 'from ' : 'Thread from '}
+        <>
+          {' from '}
           <a
             href="#"
             className="thread-link"
@@ -314,17 +307,7 @@ export const ChatInterface = forwardRef<ChatInterfaceHandle, ChatInterfaceProps>
           >
             {parentTitle || 'its conversation'}
           </a>
-        </span>
-      )}
-      {filesFolder && openFile && (
-        <a
-          href="#"
-          className="thread-link"
-          aria-label="Files from this thread"
-          onClick={e => { e.preventDefault(); openFile(filesFolder); }}
-        >
-          Files
-        </a>
+        </>
       )}
     </span>
   ) : undefined;

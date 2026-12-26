@@ -498,12 +498,13 @@ describe('ChatInterface threads', () => {
     return { onNavigateToConversation, openFile };
   }
 
-  it('marks a VM thread and shows its brief as such, with its files and its way back', () => {
-    const { onNavigateToConversation, openFile } = renderThread(
+  it('marks a VM thread and shows its brief as such, with its way back', () => {
+    const { onNavigateToConversation } = renderThread(
       thread({ model: 'claude-cli/opus', workspace: { agent: 'claude', repo: 'someone/site' } }),
     );
 
-    expect(screen.getByText('VM', { selector: '.item-header-subtitle *' })).toBeTruthy();
+    // Its header reads like any thread's: no badge, nothing more.
+    expect(document.querySelector('.item-header-subtitle')!.textContent).toBe('VM thread from Hello world HTML app');
     expect(screen.getByText('someone/site')).toBeTruthy();
     const task = screen.getByRole('region', { name: 'Brief' });
     expect(task.textContent).toContain('Make hello.html that says hi doggie.');
@@ -513,8 +514,6 @@ describe('ChatInterface threads', () => {
 
     fireEvent.click(screen.getByRole('link', { name: 'Hello world HTML app' }));
     expect(onNavigateToConversation).toHaveBeenCalledWith('2026-12-24-2331-71e2');
-    fireEvent.click(screen.getByRole('link', { name: 'Files from this thread' }));
-    expect(openFile).toHaveBeenCalledWith('outputs/2026-12-23-2336-33a7-hi-doggie');
   });
 
   it('gives an ordinary thread its way back and nothing else', () => {
@@ -522,10 +521,9 @@ describe('ChatInterface threads', () => {
 
     fireEvent.click(screen.getByRole('link', { name: 'Hello world HTML app' }));
     expect(onNavigateToConversation).toHaveBeenCalledWith('2026-12-24-2331-71e2');
-    expect(screen.queryByText('VM', { selector: '.item-header-subtitle *' })).toBeNull();
+    expect(document.querySelector('.item-header-subtitle')!.textContent).toBe('Thread from Hello world HTML app');
     expect(screen.queryByRole('region', { name: 'Brief' })).toBeNull();
     expect(document.querySelector('.message.user')).not.toBeNull();
-    expect(screen.queryByRole('link', { name: 'Files from this thread' })).toBeNull();
     expect(screen.getByPlaceholderText('Send a message...')).toBeTruthy();
   });
 

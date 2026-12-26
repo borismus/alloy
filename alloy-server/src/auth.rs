@@ -41,7 +41,7 @@ pub async fn ip_allowlist(
 /// Alloy served itself, whose origin is the host the request was sent to,
 /// directly or through a tunnel that keeps the host. Turned away: every other
 /// site, and pages with no origin of their own (`Origin: null`), such as a VM
-/// thread's page in the Files view (`routes::vault_files`).
+/// thread's page in the file viewer (`routes::vault_files`).
 pub async fn refuse_foreign_origin(request: Request<axum::body::Body>, next: Next) -> Result<Response, StatusCode> {
     if let Some(origin) = request.headers().get(axum::http::header::ORIGIN) {
         if !trusted_origin(origin.to_str().unwrap_or(""), request.headers()) {

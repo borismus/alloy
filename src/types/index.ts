@@ -354,5 +354,5 @@ export type SelectedItem =
   | { type: 'conversation'; id: string }
   | { type: 'note'; id: string }      // id = filename
   | { type: 'task'; id: string }
-  | { type: 'files'; id: string }    // id = vault-relative path, '' for the vault
+  | { type: 'outputs'; id: '' }      // every VM thread's files
   | null;

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { vaultService } from './services/vault';
 import { loadSelectedItem } from './services/selectionStorage';
 import { loadCachedModelCatalog, saveCachedModelCatalog } from './services/modelCatalogCache';
@@ -21,7 +21,9 @@ import { ChatInterface, ChatInterfaceHandle } from './components/ChatInterface';
 import { Sidebar, SidebarHandle } from './components/Sidebar';
 import { Settings } from './components/Settings';
 import { NoteViewer } from './components/NoteViewer';
-import { FilesView } from './components/FilesView';
+import { OutputViewer } from './components/OutputViewer';
+import { OutputsView } from './components/OutputsView';
+import { outputFolderOf, threadFor } from './services/vaultFiles';
 import { FileOpenerContext } from './contexts/FileOpenerContext';
 import { FindInConversation, FindInConversationHandle } from './components/FindInConversation';
 // MobileNewConversation removed - ChatInterface handles both new and existing conversations
@@ -1071,19 +1073,22 @@ function AppContent() {
     }
   }, [isMobile, mobileView, selectedItem, config, availableModels.length]);
 
-  // Open a vault file or folder in the Files view, from a file chip or the
-  // sidebar. Back returns to where it was opened from.
-  const handleOpenFile = useCallback((path: string) => {
+  // A VM thread's file opens where it was linked from: beside it on a
+  // desktop, a sheet over it on a phone. Opening something else closes it.
+  const [opened, setOpened] = useState<{ path: string; from: string | null } | null>(null);
+  const openedFile = opened && opened.from === selectedItemId ? opened.path : null;
+  const handleOpenFile = useCallback((path: string) => setOpened({ path, from: selectedItemId }), [selectedItemId]);
+  const handleAllOutputs = useCallback(() => {
     setDraftConversation(null);
     setNoteContent(null);
-    navigateTo({ type: 'files', id: path });
+    navigateTo({ type: 'outputs', id: '' });
     if (isMobile) setMobileView('conversation');
   }, [navigateTo, isMobile]);
-  // Moving between folders and files inside the view replaces the selection,
-  // so Back still leads out of it.
-  const handleBrowseFile = useCallback((path: string) => {
-    setSelectedItem({ type: 'files', id: path });
-  }, [setSelectedItem]);
+  const openedFileTitle = useMemo(() => {
+    if (!openedFile) return undefined;
+    const folder = outputFolderOf(openedFile).split('/').pop() || '';
+    return threadFor(folder, conversations)?.title;
+  }, [openedFile, conversations]);
 
   const handleSelectNote = async (filename: string) => {
     if (!vaultService.getVaultPath()) return;
@@ -1456,7 +1461,6 @@ function AppContent() {
               onDeleteConversation={handleDeleteConversation}
               onDeleteTask={handleDeleteTask}
               onDeleteNote={handleDeleteNote}
-              onOpenFiles={() => handleOpenFile('')}
             />
           ) : (
           <div className="main-panel" ref={mainPanelRef}>
@@ -1493,10 +1497,11 @@ function AppContent() {
                   }}
                 />
               </React.Suspense>
-            ) : selectedItem?.type === 'files' ? (
-              <FilesView
-                path={selectedItem.id}
-                onOpen={handleBrowseFile}
+            ) : selectedItem?.type === 'outputs' ? (
+              <OutputsView
+                conversations={conversations}
+                onOpen={handleOpenFile}
+                onOpenThread={id => handleSelectConversation(id)}
                 onBack={() => setMobileView('list')}
                 canGoBack={true}
               />
@@ -1570,7 +1575,6 @@ function AppContent() {
               onDeleteConversation={handleDeleteConversation}
               onDeleteTask={handleDeleteTask}
               onDeleteNote={handleDeleteNote}
-              onOpenFiles={() => handleOpenFile('')}
             />
       <div className="main-panel" ref={mainPanelRef}>
         {showFind && (
@@ -1605,8 +1609,14 @@ function AppContent() {
               }}
             />
           </React.Suspense>
-        ) : selectedItem?.type === 'files' ? (
-          <FilesView path={selectedItem.id} onOpen={handleBrowseFile} onBack={goBack} canGoBack={canGoBack} />
+        ) : selectedItem?.type === 'outputs' ? (
+          <OutputsView
+            conversations={conversations}
+            onOpen={handleOpenFile}
+            onOpenThread={id => handleSelectConversation(id)}
+            onBack={goBack}
+            canGoBack={canGoBack}
+          />
         ) : selectedNote ? (
           <NoteViewer
             key={selectedNote.filename}
@@ -1652,6 +1662,16 @@ function AppContent() {
       </div>
           </>
         )}
+      {openedFile && (
+        <OutputViewer
+          path={openedFile}
+          title={openedFileTitle}
+          sheet={isMobile}
+          onSelect={handleOpenFile}
+          onClose={() => setOpened(null)}
+          onAllOutputs={selectedItem?.type === 'outputs' ? undefined : handleAllOutputs}
+        />
+      )}
       {showSettings && (
         <Settings
           onClose={() => setShowSettings(false)}

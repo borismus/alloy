@@ -93,19 +93,12 @@
   margin: 0 var(--space-2);
 }
 
-/* A thread's line under the title: its kind, its way back, its files. */
+/* A thread's line under the title: its kind and its way back. */
 .thread-subtitle {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-2);
-  max-width: 100%;
-  min-width: 0;
-}
-
-.thread-subtitle-part {
-  min-width: 0;
+  display: block;
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .thread-subtitle .thread-link {
@@ -397,6 +390,8 @@
   max-height: min(200px, calc(var(--app-height, 100dvh) * 0.35));
   overflow-y: auto;
   min-height: 48px;
+  /* Beside a file panel the row is narrow: the picker gives way first. */
+  min-width: 8rem;
   scrollbar-width: thin;
   scrollbar-color: var(--color-scrollbar) transparent;
 }
@@ -883,12 +878,39 @@
   line-height: 1;
 }
 
-/* A vault file a VM thread made, linked under its reply: opens in Files. */
-.markdown-content a.file-chip {
+/* A file a VM thread made, linked under its reply: opens beside the thread. */
+.markdown-content .file-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-3) var(--space-1) var(--space-1);
   color: var(--color-text);
   text-decoration: none;
   vertical-align: middle;
   margin: var(--space-1) 0;
+}
+
+.markdown-content .file-chip > span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.markdown-content .file-chip .files-icon {
+  width: 24px;
+  height: 24px;
+  border-radius: var(--radius-sm);
+}
+
+.markdown-content .file-chip .files-icon svg {
+  width: 14px;
+  height: 14px;
+}
+
+/* A page is what the thread made: it stands out. */
+.markdown-content .file-chip--page {
+  border-color: var(--color-accent);
+  background: var(--color-accent-soft);
+  font-weight: 600;
 }
 
 .markdown-content a.file-chip:hover {
