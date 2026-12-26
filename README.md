@@ -114,41 +114,45 @@ With `spawn_vm_thread`, a model can start a **VM thread**: Claude Code
 working in the background in a Linux VM of its own, for work that needs a
 computer rather than an answer. It starts at once from a
 chat on a cloud model; from a local model, whose chat may hold private
-material, you approve the brief first. The VM sees only the task's own folders: its workbench and
-session, kept outside your vault, and `outputs/<task>/` in your vault, where it
+material, you approve the brief first. The VM sees only the thread's own folders: its workbench and
+session, kept outside your vault, and `outputs/<thread>/` in your vault, where it
 puts its results. It can't reach your home folder, the rest of your vault,
 your checkouts, or your credentials, and any symbolic link it leaves in its
 results is deleted after each turn. It gets the brief and your memory note.
 Given a GitHub repository, the agent clones it, works on a branch and opens a
-draft pull request. The summary and links are posted back in the chat, with a
-chip for each file it made.
+draft pull request. The summary and links are posted back in the chat.
 
-The **Files** button in the sidebar browses the vault (except `config.yaml`).
-Web pages a task made run there in a sandboxed frame that can't reach Alloy:
-Alloy refuses every request from a page without an origin of its own. What a
-page keeps in `localStorage` is saved beside it as `.<page>.storage.json`. Reply in the task's
-conversation to continue: the same agent session resumes. Each turn runs at
-most 55 minutes in a VM made fresh from the image (which includes a headless
-Chromium for checking pages) and deleted afterwards. A task's workbench and
-session are removed 30 days after its last turn; its results stay.
+What a VM thread leaves in `outputs/<thread>/` appears in your list as an
+**output**, under All and the Outputs filter. A web page opens in place, in a
+sandboxed frame that can't reach Alloy: Alloy refuses every request from a page
+without an origin of its own. A "Files" menu lists the rest, and **Open in
+browser** opens a page in its own tab. What a page keeps in `localStorage` is
+saved beside it as `.<page>.storage.json`.
+
+Reply in the VM thread to continue: the same agent session resumes. Each turn
+runs at most 55 minutes in a VM made fresh from the image (which includes a
+headless Chromium for checking pages) and deleted afterwards. A VM thread won't
+start, or run a turn, with less than 10 GB of disk free. Three days after its
+last turn, its build output and caches are cleared; after 30 days, its
+workbench and session go too. Its outputs stay.
 
 The tool is offered on a machine that can run the VM and has a Claude token
 (macOS 26 on Apple silicon):
 
 1. Install Apple's [`container`](https://github.com/apple/container) and run
-   `container system start`. The first task builds the VM image, which takes
+   `container system start`. The first VM thread builds the VM image, which takes
    about a minute.
 2. Run `claude setup-token` and set `oauthToken` on your Claude provider: it is
    the one login the VM gets.
 
 For pull requests, create a GitHub App with read and write access to Contents
 and Pull requests (and read-only Actions, Checks and Issues), install it on
-the repositories tasks may use, and save its private key outside your vault.
+the repositories VM threads may use, and save its private key outside your vault.
 On each of those repositories, add a ruleset on the default branch that
 requires a pull request with an approval, blocks force pushes and restricts
-deletions; Alloy refuses to push to a repository without one, and the App
+deletions; Alloy refuses a repository without one, and the App
 isn't an admin, so it can't get past it. Then add it to `config.yaml`
-(`root`, where task folders go, is optional):
+(`root`, where workbenches go, is optional):
 
 ```yaml
 workspaces:
@@ -157,7 +161,7 @@ workspaces:
     privateKeyPath: ~/.config/alloy/github-app.pem
 ```
 
-Each turn gets a fresh App token for the task's repository alone, which
+Each turn gets a fresh App token for the thread's repository alone, which
 expires within the hour.
 
 Escape tests run on demand:
@@ -268,6 +272,15 @@ first model in the live catalog.
 - **oMLX** — local, on-device models through an OpenAI-compatible endpoint (mark `local: true`; prompts stay on your machine/LAN)
 - **Claude subscription** — use your Claude Pro/Max plan instead of API credits (see below)
 - **Codex subscription** — use your ChatGPT/Codex plan instead of API credits (see below)
+- **Antigravity subscription** — use your Google AI Pro or Ultra plan through the Antigravity CLI (`agy`)
+
+**Effort.** Where a model has effort levels, the picker's button shows the
+chosen one as filled bars, and the picker's last row lets you change it. A dot
+marks the model's default; Claude Code names none, so its unset level is
+**Auto** and Alloy sends no effort. Each conversation and scheduled task keeps
+its own level, and switching models keeps it when the new model has it.
+Claude Code gets `--effort`, Codex its turn's effort, Antigravity the matching
+model variant, and OpenRouter `reasoning.effort`. Local models have none.
 
 ### Claude subscription mode
 
