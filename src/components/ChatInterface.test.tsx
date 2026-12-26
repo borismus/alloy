@@ -84,6 +84,23 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+describe('ChatInterface focus', () => {
+  it('focuses the composer of a new conversation', () => {
+    renderChat({ onSaveAttachment: vi.fn() });
+    expect(document.activeElement).toBe(screen.getByPlaceholderText('Send a message...'));
+  });
+
+  it('leaves focus where the user is already typing, as in the sidebar search at launch', () => {
+    const search = document.createElement('input');
+    document.body.appendChild(search);
+    search.focus();
+    search.value = 'configur';
+    renderChat({ onSaveAttachment: vi.fn() });
+    expect(document.activeElement).toBe(search);
+    search.remove();
+  });
+});
+
 describe('ChatInterface persisted errors', () => {
   it('renders an assistant error together with its tool history', () => {
     renderChat({
