@@ -30,10 +30,17 @@ pub async fn repo_token(app: &GithubAppConfig, repo: &str) -> Result<String, Str
         .await
         .map_err(|e| format!("couldn't reach GitHub: {e}"))?;
     if response.status() == reqwest::StatusCode::NOT_FOUND {
-        return Err(format!(
-            "The GitHub App isn't installed on {repo}. Add the repository to the App's \
-             installation on GitHub (Settings → Applications → Installed GitHub Apps → Configure)."
-        ));
+        // The App's own page lets the user pick the account and repositories.
+        let page = match get(format!("{API}/app")).send().await {
+            Ok(r) if r.status().is_success() => r.json::<Value>().await.ok(),
+            _ => None,
+        }
+        .and_then(|app| app["slug"].as_str().map(|slug| format!("https://github.com/apps/{slug}/installations/new")));
+        let how = match page {
+            Some(page) => format!("Add it at {page}"),
+            None => "Add it in GitHub's settings, under Applications → Installed GitHub Apps → Configure".into(),
+        };
+        return Err(format!("The GitHub App isn't installed on {repo}. {how}, then reply here to try again."));
     }
     let installation: Value = checked(response).await?;
     let id = installation["id"].as_u64().ok_or("GitHub returned no installation id")?;
@@ -68,8 +75,10 @@ pub async fn repo_token(app: &GithubAppConfig, repo: &str) -> Result<String, Str
     let missing = missing_rules(&rules);
     if !missing.is_empty() {
         return Err(format!(
-            "{repo}'s default branch, {branch}, isn't protected, so a workspace won't push there. Add a \
-             ruleset on it (Settings → Rules → Rulesets) with: {}.",
+            "{repo}'s default branch, {branch}, isn't protected enough for a VM thread to work in it. \
+             At https://github.com/{repo}/settings/rules add a branch ruleset on the default branch, \
+             set Active, with: {}. Add Repository admin to its bypass list, so you can still merge \
+             and push yourself; the App isn't an admin and can't bypass it. Then reply here to try again.",
             missing.join(", ")
         ));
     }
@@ -79,10 +88,19 @@ pub async fn repo_token(app: &GithubAppConfig, repo: &str) -> Result<String, Str
 /// The rules a default branch needs before a workspace may push to its
 /// repository, that `rules` (GitHub's active rules for the branch) lacks.
 fn missing_rules(rules: &Value) -> Vec<&'static str> {
-    let has = |kind: &str| rules.as_array().is_some_and(|r| r.iter().any(|rule| rule["type"] == kind));
+    let rules = rules.as_array().map(Vec::as_slice).unwrap_or_default();
+    let has = |kind: &str| rules.iter().any(|rule| rule["type"] == kind);
+    // A pull request with no approval needed is one the App could merge
+    // itself, so it must ask for at least one. The App can't approve its own.
+    let approvals = rules
+        .iter()
+        .filter(|rule| rule["type"] == "pull_request")
+        .filter_map(|rule| rule["parameters"]["required_approving_review_count"].as_u64())
+        .max()
+        .unwrap_or(0);
     let mut missing = Vec::new();
-    if !has("pull_request") {
-        missing.push("require a pull request before merging, with an approval");
+    if approvals == 0 {
+        missing.push("require a pull request before merging, with at least 1 required approval");
     }
     if !has("non_fast_forward") {
         missing.push("block force pushes");
@@ -188,11 +206,18 @@ mod tests {
 
     #[test]
     fn a_default_branch_must_require_pull_requests_and_block_force_pushes_and_deletion() {
-        let all = json!([{ "type": "deletion" }, { "type": "non_fast_forward" }, { "type": "pull_request" }]);
+        let pr = |approvals: u64| json!({ "type": "pull_request", "parameters": { "required_approving_review_count": approvals } });
+        let all = json!([{ "type": "deletion" }, { "type": "non_fast_forward" }, pr(1)]);
         assert!(missing_rules(&all).is_empty());
         assert_eq!(missing_rules(&json!([])).len(), 3, "an unprotected branch");
-        let no_force_block = json!([{ "type": "deletion" }, { "type": "pull_request" }]);
+        let no_force_block = json!([{ "type": "deletion" }, pr(1)]);
         assert_eq!(missing_rules(&no_force_block), vec!["block force pushes"]);
+        // With no approval required, the App could merge its own pull request.
+        let no_approval = json!([{ "type": "deletion" }, { "type": "non_fast_forward" }, pr(0)]);
+        assert_eq!(missing_rules(&no_approval), vec!["require a pull request before merging, with at least 1 required approval"]);
+        // Two rulesets: one requiring an approval is enough.
+        let two = json!([{ "type": "deletion" }, { "type": "non_fast_forward" }, pr(0), pr(2)]);
+        assert!(missing_rules(&two).is_empty());
     }
 
     #[test]

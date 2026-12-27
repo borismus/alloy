@@ -149,9 +149,12 @@ For pull requests, create a GitHub App with read and write access to Contents
 and Pull requests (and read-only Actions, Checks and Issues), install it on
 the repositories VM threads may use, and save its private key outside your vault.
 On each of those repositories, add a ruleset on the default branch that
-requires a pull request with an approval, blocks force pushes and restricts
-deletions; Alloy refuses a repository without one, and the App
-isn't an admin, so it can't get past it. Then add it to `config.yaml`
+requires a pull request with at least one approval, blocks force pushes and
+restricts deletions; Alloy refuses a repository without one, and the App
+isn't an admin, so it can't get past it. Add Repository admin to the ruleset's
+bypass list so you can still push yourself. The App opens its pull requests in
+its own name, so you can approve and merge them, from GitHub's phone app too.
+Then add it to `config.yaml`
 (`root`, where workbenches go, is optional):
 
 ```yaml
