@@ -122,4 +122,48 @@ describe('attaching to a background thread', () => {
       expect.stringContaining('/api/stream/stop/thread-t1'),
     );
   });
+
+  it("follows the agent in a chat that became a VM thread, and leaves it running", async () => {
+    // The chat's own finished turn is still listed, after the agent's.
+    const fetchMock = vi.fn(async (url: string) => ({
+      ok: true,
+      json: async () => url.endsWith('/api/stream/active')
+        ? [
+            { sessionId: 'thread-chat', conversationId: 'chat', status: 'streaming' },
+            { sessionId: 'chat-turn', conversationId: 'chat', status: 'complete' },
+          ]
+        : {},
+    }));
+    const opened: string[] = [];
+    class FakeEventSource {
+      readyState = 1;
+      onerror: (() => void) | null = null;
+      constructor(url: string) { opened.push(url); }
+      addEventListener() {}
+      close() {}
+    }
+    vi.stubGlobal('fetch', fetchMock);
+    vi.stubGlobal('EventSource', FakeEventSource);
+    const controllers = new Map<string, AbortController>();
+    const noop = () => {};
+
+    await reconnectToActiveSessions({
+      // As the app's does: a new stream for a conversation aborts its last.
+      startStreaming: (id: string) => {
+        controllers.get(id)?.abort();
+        const controller = new AbortController();
+        controllers.set(id, controller);
+        return controller;
+      },
+      updateStreamingContent: noop,
+      setStreamingThinkingState: noop,
+      updateStreamingThinking: noop,
+      finishStreamingThinking: noop,
+      completeStreaming: noop,
+      stopStreaming: noop,
+    }, 'chat');
+
+    expect(opened).toEqual([expect.stringContaining('/api/stream/events/thread-chat')]);
+    expect(fetchMock.mock.calls.map(([url]) => url)).not.toContainEqual(expect.stringContaining('/api/stream/stop/'));
+  });
 });
