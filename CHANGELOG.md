@@ -4,6 +4,11 @@ All notable changes to Alloy are documented here. The release workflow
 publishes the section matching each version tag (e.g. `## 0.3.2`) as the body
 of the corresponding GitHub release, so add a section here before bumping.
 
+## 0.6.2
+
+- **Auto effort is easy to tell apart.** The picker button used to show Auto as an empty meter, which looked almost like the lowest level. It now shows a small AUTO chip over the bars, and the bars are a little taller at every level.
+- **Typing in search right after launch stays in search, for real this time.** 0.6.1 fixed one of two places that moved focus to the composer when the app opened its first conversation. The other one is fixed now.
+
 ## 0.6.1
 
 - **Effort for threads and VM threads.** A thread starts at the effort the model asks for, otherwise at its chat's level when the thread's model has it, otherwise at that model's default. The level is saved on the thread, so its picker shows it and replies keep it. Replies in a VM thread now really run at the level its picker shows: before, Claude Code in the VM ignored it.

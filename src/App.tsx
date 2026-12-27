@@ -1048,7 +1048,8 @@ function AppContent() {
     availableModels,
   );
 
-  const handleNewConversation = () => {
+  /** Opens a new draft conversation; false is for drafts nobody asked for. */
+  const startDraftConversation = (focusComposer: boolean) => {
     const model = getDefaultModel();
     if (!model) {
       showToast('No provider configured. Please add a provider in Settings.', 'error');
@@ -1071,11 +1072,15 @@ function AppContent() {
     setDraftConversation(newConversation);
     setNoteContent(null);
     navigateTo({ type: 'conversation', id: newConversation.id });
-    // Focus input after creation
+    // Asked for: focus the composer even from the search box. A draft the app
+    // opens by itself leaves focus to ChatInterface, which won't take it from
+    // a field being typed in.
+    if (!focusComposer) return;
     setTimeout(() => {
       chatInterfaceRef.current?.focusInput();
     }, 0);
   };
+  const handleNewConversation = () => startDraftConversation(true);
 
   // Keyboard shortcuts (Cmd+N, Cmd+,, Cmd+F, Escape)
   useKeyboardShortcuts({
@@ -1090,7 +1095,7 @@ function AppContent() {
   // transient draft when nothing is selected; mobile does so on entering chat.
   useEffect(() => {
     if ((!isMobile || mobileView === 'conversation') && !selectedItem && config && availableModels.length > 0) {
-      handleNewConversation();
+      startDraftConversation(false);
     }
   }, [isMobile, mobileView, selectedItem, config, availableModels.length]);
 

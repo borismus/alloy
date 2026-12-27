@@ -44,14 +44,38 @@
 /* Effort at a glance: filled bars up to the level, pale ones after it. */
 .meter {
   flex: 0 0 auto;
+  display: inline-grid;
+  place-items: center;
+}
+
+/* The track and Auto's label share one cell, so the label sits on the bars. */
+.meter > * {
+  grid-area: 1 / 1;
+}
+
+.meterTrack {
   display: inline-flex;
   align-items: center;
   gap: 3px;
 }
 
+/* Auto: its name in capitals on a small chip over the empty bars, short and
+   narrow enough that the bars still show around it. */
+.meterAuto {
+  padding: 1px 2px;
+  color: var(--color-text);
+  background: var(--color-surface-raised);
+  border-radius: 3px; /* ds-allow: a chip this small, below the radius scale */
+  font-size: 0.55rem; /* ds-allow: must fit inside the bars, below the type scale */
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  line-height: 1;
+  text-transform: uppercase;
+}
+
 .meterBar {
   width: 5px;
-  height: 14px;
+  height: 18px;
   background: var(--color-surface-pressed);
   border-radius: 2px; /* ds-allow: a bar's corners, below the radius scale */
 }

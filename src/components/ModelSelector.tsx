@@ -41,7 +41,8 @@ function ProviderTag({ model }: { model: ModelInfo }) {
 
 /**
  * Effort at a glance: one bar per level the model has, filled up to the one
- * it will run at. All filled is the model's highest; none is Auto.
+ * it will run at. All filled is the model's highest. Auto fills none and puts
+ * a chip saying so over the bars, since an empty meter looks like the lowest.
  */
 function EffortMeter({ model, effort }: { model: ModelInfo; effort?: string }) {
   const levels = model.efforts ?? [];
@@ -53,9 +54,12 @@ function EffortMeter({ model, effort }: { model: ModelInfo; effort?: string }) {
       data-effort={effort ?? 'auto'}
       aria-hidden="true"
     >
-      {levels.map((level, i) => (
-        <span key={level} className={`${styles.meterBar} ${i <= at ? styles.meterBarOn : ''}`} />
-      ))}
+      <span className={styles.meterTrack}>
+        {levels.map((level, i) => (
+          <span key={level} className={`${styles.meterBar} ${i <= at ? styles.meterBarOn : ''}`} />
+        ))}
+      </span>
+      {!effort && <span className={styles.meterAuto}>Auto</span>}
     </span>
   );
 }
