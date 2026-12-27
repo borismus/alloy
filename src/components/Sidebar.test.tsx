@@ -282,12 +282,12 @@ it('marks the filter toggle while a filter other than All is applied', () => {
   expect(toggle.closest('.filter-toggle')?.classList.contains('active')).toBe(true);
 });
 
-it('restores the full timeline as soon as the search is cleared', () => {
+it('restores the full timeline as soon as the search is cleared', async () => {
   const other: TimelineItem = { ...ITEM, id: 'conversation-2', title: 'Unrelated', conversation: { ...ITEM.conversation!, id: 'conversation-2', title: 'Unrelated' } };
   renderSidebar({ timelineItems: [ITEM, other] });
 
   fireEvent.change(screen.getByPlaceholderText('Search...'), { target: { value: 'searchable' } });
-  act(() => vi.advanceTimersByTime(200));
+  await act(async () => { vi.advanceTimersByTime(200); });
   expect(screen.queryByText('Unrelated')).toBeNull();
 
   fireEvent.click(screen.getByRole('button', { name: 'Clear search' }));

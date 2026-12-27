@@ -1,7 +1,7 @@
 import { act, renderHook, waitFor } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { searchVault, type VaultSearchHit } from '../services/vaultSearch';
-import { useVaultSearch, vaultSearchHitKey } from './useVaultSearch';
+import { SLOW_SEARCH_MS, useVaultSearch, vaultSearchHitKey } from './useVaultSearch';
 
 vi.mock('../services/vaultSearch', () => ({ searchVault: vi.fn() }));
 
@@ -26,6 +26,10 @@ beforeEach(() => {
   vi.mocked(searchVault).mockReset();
 });
 
+afterEach(() => {
+  vi.useRealTimers();
+});
+
 describe('useVaultSearch', () => {
   it('does not request one-character queries', () => {
     const { result } = renderHook(() => useVaultSearch('x'));
@@ -41,7 +45,7 @@ describe('useVaultSearch', () => {
     ]);
 
     const { result } = renderHook(() => useVaultSearch('context'));
-    await waitFor(() => expect(result.current.loading).toBe(false));
+    await waitFor(() => expect(result.current.query).toBe('context'));
 
     expect(result.current.matches.get(vaultSearchHitKey('conversation', 'shared-id'))?.snippet)
       .toBe('conversation context');
@@ -49,7 +53,7 @@ describe('useVaultSearch', () => {
       .toBe('note context');
   });
 
-  it('clears old matches and ignores a stale response after the query changes', async () => {
+  it('holds the previous results until the new ones arrive, ignoring stale responses', async () => {
     const beta = deferred<VaultSearchHit[]>();
     const gamma = deferred<VaultSearchHit[]>();
     vi.mocked(searchVault)
@@ -64,8 +68,8 @@ describe('useVaultSearch', () => {
     await waitFor(() => expect(result.current.matches.has('conversation:alpha')).toBe(true));
 
     rerender({ query: 'beta' });
-    expect(result.current.matches.size).toBe(0);
-    expect(result.current.loading).toBe(true);
+    expect(result.current.query).toBe('alpha');
+    expect(result.current.matches.has('conversation:alpha')).toBe(true);
 
     // Move on again while beta's request is still running.
     rerender({ query: 'gamma' });
@@ -74,8 +78,61 @@ describe('useVaultSearch', () => {
 
     // A fetch implementation may resolve despite abort. It still must not
     // overwrite the result associated with the current query.
-    act(() => beta.resolve([hit('beta-late', 'stale result')]));
+    await act(async () => beta.resolve([hit('beta-late', 'stale result')]));
+    expect(result.current.query).toBe('gamma');
     expect(result.current.matches.has('conversation:gamma')).toBe(true);
     expect(result.current.matches.has('conversation:beta-late')).toBe(false);
+  });
+
+  it('drops results at once when cleared, and does not bring them back for the next query', async () => {
+    vi.mocked(searchVault)
+      .mockResolvedValueOnce([hit('alpha', 'old result')])
+      .mockReturnValueOnce(new Promise(() => {}));
+    const { result, rerender } = renderHook(
+      ({ query }) => useVaultSearch(query),
+      { initialProps: { query: 'alpha' } },
+    );
+    await waitFor(() => expect(result.current.query).toBe('alpha'));
+
+    rerender({ query: '' });
+    expect(result.current).toMatchObject({ query: '', loading: false });
+    expect(result.current.matches.size).toBe(0);
+
+    rerender({ query: 'beta' });
+    expect(result.current.query).toBe('');
+    expect(result.current.matches.size).toBe(0);
+  });
+
+  it('falls back to local matching when the search is slow, then adds its results', async () => {
+    vi.useFakeTimers();
+    const slow = deferred<VaultSearchHit[]>();
+    vi.mocked(searchVault).mockReturnValueOnce(slow.promise);
+    const { result } = renderHook(() => useVaultSearch('slow'));
+
+    act(() => vi.advanceTimersByTime(SLOW_SEARCH_MS - 1));
+    expect(result.current.query).toBe('');
+    act(() => vi.advanceTimersByTime(1));
+    expect(result.current).toMatchObject({ query: 'slow', loading: true });
+
+    await act(async () => slow.resolve([hit('found', 'late but current')]));
+    expect(result.current.loading).toBe(false);
+    expect(result.current.matches.has('conversation:found')).toBe(true);
+  });
+
+  it('falls back to local matching when the search fails', async () => {
+    vi.mocked(searchVault)
+      .mockResolvedValueOnce([hit('alpha', 'old result')])
+      .mockRejectedValueOnce(new Error('HTTP 500'));
+    const { result, rerender } = renderHook(
+      ({ query }) => useVaultSearch(query),
+      { initialProps: { query: 'alpha' } },
+    );
+    await waitFor(() => expect(result.current.query).toBe('alpha'));
+
+    rerender({ query: 'beta' });
+    await waitFor(() => expect(result.current.query).toBe('beta'));
+    expect(result.current.matches.size).toBe(0);
+    expect(result.current.loading).toBe(false);
+    expect(result.current.error?.message).toBe('HTTP 500');
   });
 });
