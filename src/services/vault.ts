@@ -5,6 +5,7 @@ import * as yaml from 'js-yaml';
 import { Conversation, Config, Attachment, ProviderType, formatModelId, NoteInfo, OutputInfo, ScheduledTask, TimelineItem } from '../types';
 import { displayName, threadFor } from './vaultFiles';
 import { getApiBase, getAuthHeadersForApi } from './server-streaming';
+import type { ModelPreferences } from '../utils/modelPreferences';
 import { isSkillFile, noteDisplayName, skillFilename } from '../utils/noteNames';
 
 /**
@@ -169,15 +170,16 @@ export class VaultService {
   }
 
   /**
-   * Update the single default and favorites in one comment-preserving server
-   * write, avoiding an intermediate config where only one side has changed.
+   * Update the single default, its effort and favorites in one
+   * comment-preserving server write, avoiding an intermediate config where only
+   * one side has changed. No effort clears the saved one.
    */
-  async updateModelPreferences(defaultModel: string, favoriteModels: string[]): Promise<void> {
+  async updateModelPreferences({ defaultModel, defaultEffort, favoriteModels }: ModelPreferences): Promise<void> {
     if (!this.vaultPath) return;
     const res = await fetch(`${getApiBase()}/api/config/model-preferences`, {
       method: 'PUT',
       headers: getAuthHeadersForApi(),
-      body: JSON.stringify({ defaultModel, favoriteModels }),
+      body: JSON.stringify({ defaultModel, defaultEffort: defaultEffort ?? null, favoriteModels }),
     });
     if (!res.ok) {
       throw new Error(`Failed to save model preferences: HTTP ${res.status}`);

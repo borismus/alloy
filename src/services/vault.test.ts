@@ -202,7 +202,7 @@ describe('VaultService', () => {
   });
 
   describe('updateModelPreferences', () => {
-    it('posts the default and favorites together and rejects failed writes', async () => {
+    it('posts the default, its effort and favorites together and rejects failed writes', async () => {
       vaultService.setVaultPath('/test/vault');
       const fetchMock = vi.fn()
         .mockResolvedValueOnce({ ok: true, status: 200 })
@@ -210,19 +210,23 @@ describe('VaultService', () => {
       vi.stubGlobal('fetch', fetchMock);
 
       try {
-        await vaultService.updateModelPreferences('provider/default', [
-          'provider/default',
-          'provider/favorite',
-        ]);
+        await vaultService.updateModelPreferences({
+          defaultModel: 'provider/default',
+          defaultEffort: 'high',
+          favoriteModels: ['provider/default', 'provider/favorite'],
+        });
         const [, request] = fetchMock.mock.calls[0];
         expect(fetchMock.mock.calls[0][0]).toContain('/api/config/model-preferences');
         expect(JSON.parse(request.body)).toEqual({
           defaultModel: 'provider/default',
+          defaultEffort: 'high',
           favoriteModels: ['provider/default', 'provider/favorite'],
         });
 
-        await expect(vaultService.updateModelPreferences('provider/other', []))
+        await expect(vaultService.updateModelPreferences({ defaultModel: 'provider/other', favoriteModels: [] }))
           .rejects.toThrow('HTTP 500');
+        // No effort is sent as null, which clears the saved one.
+        expect(JSON.parse(fetchMock.mock.calls[1][1].body).defaultEffort).toBeNull();
       } finally {
         vi.unstubAllGlobals();
       }

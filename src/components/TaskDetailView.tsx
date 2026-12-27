@@ -71,8 +71,9 @@ interface TaskDetailViewProps {
   onClose?: () => void;
   favoriteModels?: string[];
   onToggleFavorite?: (modelKey: string) => void;
-  onSetDefault?: (modelKey: string) => void;
+  onSetDefault?: (modelKey: string, effort?: string) => void;
   defaultModel?: string;
+  defaultEffort?: string;
 }
 
 function formatCost(cost: number): string {
@@ -144,6 +145,7 @@ export function TaskDetailView({
   onToggleFavorite,
   onSetDefault,
   defaultModel,
+  defaultEffort,
 }: TaskDetailViewProps) {
   const modelInfo = availableModels.find(m => m.key === task.model);
   const modelProvider = providerLabel(modelInfo?.provider, task.model);
@@ -452,6 +454,7 @@ export function TaskDetailView({
                 models={availableModels}
                 favoriteModels={favoriteModels}
                 defaultModel={defaultModel}
+                defaultEffort={defaultEffort}
                 onToggleFavorite={onToggleFavorite}
                 onSetDefault={onSetDefault}
               />

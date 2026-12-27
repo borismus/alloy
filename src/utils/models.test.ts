@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ModelInfo } from '../types';
-import { chooseDefaultModel, isLocalModel, modelDisplayName, providerLabel, providerTag } from './models';
+import { chooseDefaultChoice, chooseDefaultModel, isLocalModel, modelDisplayName, providerLabel, providerTag } from './models';
 
 const models: ModelInfo[] = [
   { key: 'provider/default', name: 'Configured default', provider: 'openai' },
@@ -50,6 +50,27 @@ describe('chooseDefaultModel', () => {
   it('uses the first configured favorite when neither catalog nor default exists', () => {
     expect(chooseDefaultModel('', ['provider/favorite-a', 'provider/favorite-b'], []))
       .toBe('provider/favorite-a');
+  });
+});
+
+describe('chooseDefaultChoice', () => {
+  const catalog = [
+    { key: 'p/a', name: 'A', efforts: ['low', 'high'] },
+    { key: 'p/b', name: 'B', efforts: ['low', 'high'] },
+  ];
+  const choose = (defaultModel: string, defaultEffort?: string, list = catalog) =>
+    chooseDefaultChoice({ defaultModel, defaultEffort, favoriteModels: ['p/b'] }, list);
+
+  it('starts at the saved effort, before and after discovery', () => {
+    expect(choose('p/a', 'high')).toEqual({ model: 'p/a', effort: 'high' });
+    expect(choose('p/a', 'high', [])).toEqual({ model: 'p/a', effort: 'high' });
+    expect(choose('p/a')).toEqual({ model: 'p/a' });
+  });
+
+  it('drops an effort the model does not take, or saved for a model that is gone', () => {
+    expect(choose('p/a', 'ultra')).toEqual({ model: 'p/a' });
+    expect(choose('p/gone', 'high')).toEqual({ model: 'p/b' });
+    expect(chooseDefaultChoice(null, [])).toBeNull();
   });
 });
 

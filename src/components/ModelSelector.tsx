@@ -1,4 +1,4 @@
-import { useContext, useMemo, useState } from 'react';
+import { useContext, useMemo, useRef, useState } from 'react';
 import {
   Autocomplete,
   AutocompleteStateContext,
@@ -15,7 +15,7 @@ import { ModelInfo } from '../types';
 import { useIsMobile } from '../hooks/useIsMobile';
 import { Badge, LockIcon, SegmentedControl } from './ui';
 import { modelDisplayName, providerLabel, providerTag } from '../utils/models';
-import { effectiveEffort, effortLabel, resolveModelChoice } from '../utils/effort';
+import { effectiveEffort, effortAfterSwitch, effortLabel, resolveModelChoice } from '../utils/effort';
 import styles from './ModelSelector.module.css';
 
 /**
@@ -64,43 +64,78 @@ function EffortMeter({ model, effort }: { model: ModelInfo; effort?: string }) {
   );
 }
 
-/** The picker's last row: the chosen model's effort levels, or why it has none. */
-function EffortRow({ model, effort, onPick }: {
+/**
+ * The picker's last row: the chosen model's effort levels, or why it has none,
+ * and whether the two together are the default for new chats and tasks.
+ */
+function EffortRow({ model, effort, savedDefault, onPick, onSetDefault }: {
   model: ModelInfo;
   effort?: string;
+  /** Set when `model` is the default model, with the effort saved for it. */
+  savedDefault?: { effort?: string };
   onPick: (effort: string | undefined) => void;
+  /** Save the model at its chosen effort as the default. */
+  onSetDefault?: () => void;
 }) {
+  const sectionRef = useRef<HTMLElement>(null);
   const levels = model.efforts ?? [];
   const auto = !model.defaultEffort;
+  const savedAt = savedDefault && effectiveEffort(model, savedDefault.effort);
+  const hasOwnDefault = !!savedDefault?.effort && savedAt === savedDefault.effort;
+  const isDefault = !!savedDefault && savedAt === effort;
+  // The dot is on the level new chats start at when this is the default model,
+  // else on the level the model's provider names.
+  const marked = savedDefault ? savedAt ?? AUTO : model.defaultEffort;
   const options = [
-    ...(auto && levels.length ? [{ id: AUTO, label: 'Auto' }] : []),
-    ...levels.map(level => ({ id: level, label: effortLabel(level), marked: level === model.defaultEffort })),
+    ...(auto && levels.length ? [{ id: AUTO, label: 'Auto', marked: marked === AUTO }] : []),
+    ...levels.map(level => ({ id: level, label: effortLabel(level), marked: level === marked })),
   ];
+  const note = !levels.length
+    ? (model.local ? `${model.name} runs on your Mac and has no effort setting.` : `${model.name} has no effort setting.`)
+    : hasOwnDefault
+      ? `The dot marks your default, ${effortLabel(savedAt!)}.`
+      : auto
+        ? 'With Auto, the model decides.'
+        : `The dot marks its default, ${effortLabel(model.defaultEffort!)}.`;
+  const at = levels.length ? ` at ${effort ? effortLabel(effort) : 'Auto'}` : '';
   return (
-    <section className={styles.effort} aria-label="Effort">
+    <section ref={sectionRef} tabIndex={-1} className={styles.effort} aria-label="Effort">
       <div className={styles.effortHead}>
         <span className={styles.effortTitle}>Effort</span>
         <span className={styles.effortModel}>{model.name}</span>
       </div>
-      {levels.length > 0 ? (
-        <>
-          <SegmentedControl
-            aria-label={`Effort for ${model.name}`}
-            options={options}
-            value={effort ?? AUTO}
-            onChange={id => onPick(id === AUTO ? undefined : id)}
-          />
-          <p className={styles.effortNote}>
-            {auto
-              ? 'Auto sends no effort, so the model decides.'
-              : `The dot marks ${model.name}\u2019s default, ${effortLabel(model.defaultEffort!)}.`}
-          </p>
-        </>
-      ) : (
-        <p className={styles.effortNote}>
-          {model.local ? `${model.name} runs on your Mac and has no effort setting.` : `${model.name} has no effort setting.`}
-        </p>
+      {levels.length > 0 && (
+        <SegmentedControl
+          aria-label={`Effort for ${model.name}`}
+          options={options}
+          value={effort ?? AUTO}
+          onChange={id => onPick(id === AUTO ? undefined : id)}
+        />
       )}
+      <div className={styles.effortFoot}>
+        <p className={styles.effortNote}>{note}</p>
+        {onSetDefault && (
+          <>
+            <span role="status" className={styles.isDefault}>
+              {isDefault && <><DefaultIcon />Default</>}
+            </span>
+            {!isDefault && (
+              <Button
+                className={styles.effortSetDefault}
+                aria-label={`Set ${model.name}${at} as default`}
+                onPress={() => {
+                  // The button goes away once this is the default. Keep focus
+                  // in the picker, so Escape still closes it.
+                  sectionRef.current?.focus();
+                  onSetDefault();
+                }}
+              >
+                Set default
+              </Button>
+            )}
+          </>
+        )}
+      </div>
     </section>
   );
 }
@@ -137,10 +172,15 @@ interface ModelSelectorProps {
   favoriteModels?: string[];  // Format: "provider/model-id"
   /** The one configured model used for new resources. */
   defaultModel?: string;
+  /** The effort saved with `defaultModel`; unset is that model's own default. */
+  defaultEffort?: string;
   /** Toggle a non-default model's favorite state. */
   onToggleFavorite?: (modelKey: string) => void;
-  /** Assign a model as the default without changing its favorite state. */
-  onSetDefault?: (modelKey: string) => void;
+  /**
+   * Assign a model as the default, at `effort` or at its own default, without
+   * changing its favorite state.
+   */
+  onSetDefault?: (modelKey: string, effort?: string) => void;
   /** The chosen effort level; unset is the model's default (or Auto). */
   effort?: string;
   /**
@@ -157,6 +197,7 @@ export function ModelSelector({
   models,
   favoriteModels = [],
   defaultModel,
+  defaultEffort,
   onToggleFavorite,
   onSetDefault,
   effort,
@@ -179,6 +220,19 @@ export function ModelSelector({
   const showsEffort = !!onEffortChange && !!selectedModel?.efforts?.length;
   const runsAt = effectiveEffort(selectedModel, effort ?? choice.effort);
   const effortText = showsEffort ? `, ${runsAt ? effortLabel(runsAt) : 'Auto'} effort` : '';
+
+  // The effort chosen here goes with the chosen model only; any other model
+  // becomes the default at its own.
+  const chosenEffort = onEffortChange ? effortAfterSwitch(effort ?? choice.effort, selectedModel) : undefined;
+  const setDefault = onSetDefault && ((key: string) =>
+    onSetDefault(key, key === choice.key ? chosenEffort : undefined));
+  const savedChoice = defaultModel ? resolveModelChoice(defaultModel, models) : undefined;
+  const savedModel = models.find(m => m.key === savedChoice?.key);
+  const savedEffort = defaultEffort ?? savedChoice?.effort;
+  const savedAt = effectiveEffort(savedModel, savedEffort);
+  const defaultHint = onEffortChange && savedModel?.efforts?.length
+    ? (savedAt ? effortLabel(savedAt) : 'Auto')
+    : undefined;
 
   // Use onAction (fires on every row activation) rather than onSelectionChange
   // so clicking the already-selected model still closes the picker.
@@ -212,7 +266,8 @@ export function ModelSelector({
             defaultModel={defaultModel}
             onPick={handlePick}
             onToggleFavorite={onToggleFavorite}
-            onSetDefault={onSetDefault}
+            onSetDefault={setDefault}
+            defaultHint={defaultHint}
             effortHint={showsEffort ? (runsAt ? effortLabel(runsAt) : 'Auto') : undefined}
           />
         </Autocomplete>
@@ -220,10 +275,10 @@ export function ModelSelector({
           <EffortRow
             model={selectedModel}
             effort={runsAt}
-            onPick={(next) => {
-              onEffortChange(next, selectedModel.key);
-              setIsOpen(false);
-            }}
+            savedDefault={selectedModel.key === savedModel?.key ? { effort: savedEffort } : undefined}
+            // Stays open, so the level can be made the default next.
+            onPick={next => onEffortChange(next, selectedModel.key)}
+            onSetDefault={setDefault && (() => setDefault(selectedModel.key))}
           />
         )}
       </Popover>
@@ -241,6 +296,8 @@ interface ModelResultsProps {
   onSetDefault?: (modelKey: string) => void;
   /** The chosen model's effort, shown at the end of its row. */
   effortHint?: string;
+  /** The default model's saved effort, shown on its row. */
+  defaultHint?: string;
 }
 
 type ModelPreference = 'none' | 'favorite' | 'default';
@@ -282,18 +339,25 @@ function FavoriteControl({ model, isFavorite, onToggle }: FavoriteControlProps) 
   );
 }
 
-function DefaultMarker() {
+function DefaultIcon() {
+  return (
+    <svg viewBox="0 0 20 20" aria-hidden="true">
+      <circle cx="10" cy="10" r="7.25" />
+      <path d="m6.75 10.1 2.05 2.05 4.45-4.55" />
+    </svg>
+  );
+}
+
+function DefaultMarker({ effort }: { effort?: string }) {
+  const label = effort ? `Default model, ${effort} effort` : 'Default model';
   return (
     <span
       className={styles.defaultMarker}
       role="img"
-      aria-label="Default model"
-      title="Default model"
+      aria-label={label}
+      title={label}
     >
-      <svg viewBox="0 0 20 20" aria-hidden="true">
-        <circle cx="10" cy="10" r="7.25" />
-        <path d="m6.75 10.1 2.05 2.05 4.45-4.55" />
-      </svg>
+      <DefaultIcon />
     </span>
   );
 }
@@ -338,6 +402,7 @@ function ModelResults({
   onToggleFavorite,
   onSetDefault,
   effortHint,
+  defaultHint,
 }: ModelResultsProps) {
   const state = useContext(AutocompleteStateContext);
   const query = (state?.inputValue ?? '').trim();
@@ -359,6 +424,8 @@ function ModelResults({
     if (saved) saved.forEach(onToggleFavorite);
     else onToggleFavorite(key);
   });
+  const hintFor = (model: { key: string }) =>
+    model.key === value ? effortHint : model.key === resolvedDefault ? defaultHint : undefined;
   const hasPinnedModels = models.some(model => preferenceFor(model.key) !== 'none');
 
   // Rows shown while this popover has been open. Toggling a favorite must
@@ -402,6 +469,8 @@ function ModelResults({
       className={styles.list}
       aria-label="Models"
       items={rows}
+      // Rows are cached per item; these change while the picker is open.
+      dependencies={[effortHint, defaultHint, onSetDefault]}
       onAction={onPick}
       renderEmptyState={() => (
         <div className={styles.empty}>
@@ -421,7 +490,7 @@ function ModelResults({
           className={`${styles.option} ${model.key === value ? styles.optionCurrent : ''} ${model.preference === 'default' ? styles.optionDefault : ''}`}
         >
           {model.preference === 'default' ? (
-            <DefaultMarker />
+            <DefaultMarker effort={defaultHint} />
           ) : (
             <FavoriteControl
               model={model}
@@ -431,7 +500,7 @@ function ModelResults({
           )}
           <ProviderTag model={model} />
           <span className={styles.optionName}>{model.name}</span>
-          {model.key === value && effortHint && <span className={styles.optionEffort}>{effortHint}</span>}
+          {hintFor(model) && <span className={styles.optionEffort}>{hintFor(model)}</span>}
           {model.preference !== 'default' && onSetDefault && (
             <SetDefaultControl model={model} onSetDefault={onSetDefault} />
           )}

@@ -1,4 +1,5 @@
 import { ProviderType, ModelInfo } from '../types';
+import { effortAfterSwitch } from './effort';
 
 export const PROVIDER_NAMES: Record<ProviderType, string> = {
   anthropic: 'Anthropic',
@@ -139,3 +140,22 @@ export function chooseDefaultModel(
     ?? null;
 }
 
+
+/**
+ * The model and effort a new conversation starts with. The saved effort goes
+ * only with the saved default model, not with a fallback for it, and only when
+ * the model takes that level. Before discovery it's trusted, like the model;
+ * the server checks it again on every turn.
+ */
+export function chooseDefaultChoice(
+  config: { defaultModel?: string; defaultEffort?: string; favoriteModels?: string[] } | null | undefined,
+  availableModels: ModelInfo[],
+): { model: string; effort?: string } | null {
+  const model = chooseDefaultModel(config?.defaultModel, config?.favoriteModels, availableModels);
+  if (!model) return null;
+  if (model !== config?.defaultModel || !config.defaultEffort) return { model };
+  const effort = availableModels.length === 0
+    ? config.defaultEffort
+    : effortAfterSwitch(config.defaultEffort, availableModels.find(m => m.key === model));
+  return effort ? { model, effort } : { model };
+}

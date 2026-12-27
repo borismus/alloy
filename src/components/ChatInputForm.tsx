@@ -37,8 +37,9 @@ interface ChatInputFormProps {
   availableModels: ModelInfo[];
   favoriteModels?: string[];
   defaultModel?: string;
+  defaultEffort?: string;
   onToggleFavorite?: (modelKey: string) => void;
-  onSetDefault?: (modelKey: string) => void;
+  onSetDefault?: (modelKey: string, effort?: string) => void;
   sonioxApiKey?: string;
   /** Conversation whose unsent text this composer keeps; null keeps none. */
   draftKey?: string | null;
@@ -65,6 +66,7 @@ export const ChatInputForm = React.memo(forwardRef<ChatInputFormHandle, ChatInpu
   availableModels,
   favoriteModels,
   defaultModel,
+  defaultEffort,
   onToggleFavorite,
   onSetDefault,
   sonioxApiKey,
@@ -447,6 +449,7 @@ export const ChatInputForm = React.memo(forwardRef<ChatInputFormHandle, ChatInpu
             models={availableModels}
             favoriteModels={favoriteModels}
             defaultModel={defaultModel}
+            defaultEffort={defaultEffort}
             onToggleFavorite={onToggleFavorite}
             onSetDefault={onSetDefault}
           />

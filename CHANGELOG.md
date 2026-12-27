@@ -4,6 +4,10 @@ All notable changes to Alloy are documented here. The release workflow
 publishes the section matching each version tag (e.g. `## 0.3.2`) as the body
 of the corresponding GitHub release, so add a section here before bumping.
 
+## Unreleased
+
+- **Your default can include an effort.** Pick a level in the model picker, then Set default beside it, and new conversations and scheduled tasks start with that model at that level. The picker shows both on the default's row and puts the dot on your saved level. It now stays open when you pick a level. Existing conversations and tasks keep their own.
+
 ## 0.6.3
 
 - **"Build me…" makes one conversation, not two.** When a chat's first reply starts a VM thread, the chat itself becomes the VM thread. It shows your message and the model's reply, then "Moved to a VM thread", the brief, and the agent's work. A VM thread started later in a chat, or from a local model, is still a conversation of its own.
