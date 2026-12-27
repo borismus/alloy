@@ -52,7 +52,7 @@ export function useSendMessage(deps: UseSendMessageDeps) {
   depsRef.current = deps;
 
   const handleSendMessage = useCallback(async (
-    currentConversation: Conversation,
+    shownConversation: Conversation,
     content: string,
     attachments: Attachment[],
     onChunk?: (text: string) => void,
@@ -65,6 +65,27 @@ export function useSendMessage(deps: UseSendMessageDeps) {
       addToolUse,
     } = depsRef.current;
     if (!config) return;
+
+    // A summary (messages not read yet) must never become the history: the
+    // app holds one while a resync re-reads a conversation that changed on
+    // disk, and a message sent then was saved as the only one, wiping the
+    // rest. Read the conversation first; if that fails, send nothing.
+    let currentConversation = shownConversation;
+    if (shownConversation.messagesLoaded === false) {
+      const full = await vaultService.loadConversation(shownConversation.id).catch(() => null);
+      if (!full) {
+        showToast("Couldn't read this conversation, so your message wasn't sent. Try again.", 'error');
+        chatInterfaceRef.current?.setInputText(content);
+        return;
+      }
+      // The picker's model and effort are the user's latest choice.
+      currentConversation = {
+        ...full,
+        model: shownConversation.model,
+        effort: shownConversation.effort,
+        messagesLoaded: true,
+      };
+    }
 
     const userMessage: Message = {
       id: generateMessageId(),

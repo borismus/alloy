@@ -111,6 +111,90 @@ describe('useSendMessage server-owned errors', () => {
   });
 });
 
+describe('useSendMessage with a conversation whose messages are not read yet', () => {
+  // The app holds a summary (no messages) while a resync re-reads a
+  // conversation that changed on disk. A message sent then was saved as the
+  // only one, and the conversation was retitled as if new.
+  const summary: Conversation = {
+    id: 'conv-long',
+    title: 'Native Apple Watch recovery complications',
+    model: 'agy-cli/neon',
+    effort: 'high',
+    created: '2026-12-27T17:24:26Z',
+    updated: '2026-12-27T20:07:14Z',
+    messages: [],
+    messagesLoaded: false,
+  };
+  const onDisk: Conversation = {
+    ...summary,
+    effort: undefined,
+    messagesLoaded: undefined,
+    messages: [
+      { id: 'u1', role: 'user', timestamp: '2026-12-27T17:24:26Z', content: 'Which recovery app?' },
+      { id: 'a1', role: 'assistant', timestamp: '2026-12-27T17:25:00Z', content: 'Bevel or Athlytic.' },
+    ],
+  };
+
+  function render() {
+    const showToast = vi.fn();
+    const setInputText = vi.fn();
+    const { result } = renderHook(() => useSendMessage({
+      config: {} as Config,
+      memory: null,
+      markSelfWrite: vi.fn(),
+      showToast,
+      chatInterfaceRef: { current: { focusInput: vi.fn(), setInputText } },
+      setDraftConversation: vi.fn(),
+      setConversations: vi.fn(),
+      setStreamingThinkingState: vi.fn(),
+      updateStreamingThinking: vi.fn(),
+      finishStreamingThinking: vi.fn(),
+      addToolUse: vi.fn(),
+      startSubagents: vi.fn(),
+      updateSubagentContent: vi.fn(),
+      addSubagentToolUse: vi.fn(),
+      completeSubagent: vi.fn(),
+    }));
+    return { send: result.current.handleSendMessage, showToast, setInputText };
+  }
+
+  it('reads the history first and keeps it, and the title', async () => {
+    vi.spyOn(vaultService, 'getVaultPath').mockReturnValue(null);
+    vi.spyOn(vaultService, 'loadConversation').mockResolvedValue(onDisk);
+    const save = vi.spyOn(vaultService, 'saveConversation').mockResolvedValue();
+    vi.spyOn(skillRegistry, 'buildSystemPrompt').mockReturnValue('system');
+    serverMock.execute.mockResolvedValue({ content: 'Audible works on both.' });
+    const { send } = render();
+
+    await act(async () => { await send(summary, 'And audible on runs too', []); });
+
+    const saved = save.mock.calls[0][0];
+    expect(saved.messages.map(m => m.content)).toEqual([
+      'Which recovery app?', 'Bevel or Athlytic.', 'And audible on runs too',
+    ]);
+    expect(saved.title).toBe('Native Apple Watch recovery complications');
+    expect(saved.messagesLoaded).toBe(true);
+    // The picker's effort stays the user's choice.
+    expect(saved.effort).toBe('high');
+    const [, , , sentMessages, , isFirstMessage] = serverMock.execute.mock.calls[0];
+    expect(sentMessages).toHaveLength(3);
+    expect(isFirstMessage).toBe(false);
+  });
+
+  it("sends nothing and hands the text back when the history can't be read", async () => {
+    vi.spyOn(vaultService, 'loadConversation').mockResolvedValue(null);
+    const save = vi.spyOn(vaultService, 'saveConversation').mockResolvedValue();
+    const { send, showToast, setInputText } = render();
+
+    await act(async () => { await send(summary, 'And audible on runs too', []); });
+
+    expect(save).not.toHaveBeenCalled();
+    expect(serverMock.execute).not.toHaveBeenCalled();
+    expect(setInputText).toHaveBeenCalledWith('And audible on runs too');
+    expect(showToast).toHaveBeenCalledWith(expect.stringContaining("wasn't sent"), 'error');
+  });
+});
+
 describe('sendingClient', () => {
   const pointer = (coarse: boolean) =>
     vi.spyOn(window, 'matchMedia').mockReturnValue({ matches: coarse } as MediaQueryList);
