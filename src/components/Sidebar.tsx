@@ -238,7 +238,7 @@ export const Sidebar = forwardRef<SidebarHandle, SidebarProps>(function Sidebar(
   const textareaProps = useTextareaProps();
   const { deliveredResults, dismissDeliveredResult } = useTaskContext();
   const deliveredTaskIds = deliveredResults.map(result => result.taskId);
-  const [searchQuery, setSearchQuery] = useState('');
+  const [requestedQuery, setRequestedQuery] = useState('');
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState('');
@@ -249,7 +249,9 @@ export const Sidebar = forwardRef<SidebarHandle, SidebarProps>(function Sidebar(
   // Client-side filtering can only see timeline metadata. The hook scans note
   // and conversation bodies server-side, retains snippets for display,
   // and prevents responses from an older query leaking into a newer one.
-  const { matches: serverMatches, loading: searchLoading, error: searchError } = useVaultSearch(searchQuery);
+  // `searchQuery` is the query whose results are ready. The list filters and
+  // highlights by it, not by `requestedQuery`, so that it changes once.
+  const { query: searchQuery, matches: serverMatches, loading: searchLoading, error: searchError } = useVaultSearch(requestedQuery);
   useEffect(() => {
     if (searchError) {
       console.warn('[Sidebar] vault search failed (falling back to local matching):', searchError);
@@ -425,7 +427,7 @@ export const Sidebar = forwardRef<SidebarHandle, SidebarProps>(function Sidebar(
       }
 
       // Apply search filter
-      if (searchQuery.trim()) {
+      if (searchQuery) {
         const query = searchQuery.toLowerCase();
         const matchesTitle = item.title.toLowerCase().includes(query);
         const matchesId = item.id.toLowerCase().includes(query);
@@ -451,8 +453,8 @@ export const Sidebar = forwardRef<SidebarHandle, SidebarProps>(function Sidebar(
 
       return true;
     });
-    // serverMatches arrives asynchronously after the query is set, so it must
-    // be a dependency — otherwise the list keeps the pre-search result.
+    // serverMatches can arrive after searchQuery (a slow search), so it must
+    // be a dependency — otherwise the list keeps the local-only result.
   }, [timelineItems, activeFilter, searchQuery, serverMatches]);
 
   const draftIds = useComposerDraftIds();
@@ -472,7 +474,7 @@ export const Sidebar = forwardRef<SidebarHandle, SidebarProps>(function Sidebar(
   );
 
   const renderSearchSnippet = (item: TimelineItem) => {
-    if (!searchQuery.trim() || item.type === 'task' || item.type === 'output') return null;
+    if (!searchQuery || item.type === 'task' || item.type === 'output') return null;
     const match = serverMatches.get(vaultSearchHitKey(item.type, item.id));
     return match ? <div className="item-search-snippet">{highlightMatches(match.snippet)}</div> : null;
   };
@@ -524,7 +526,7 @@ export const Sidebar = forwardRef<SidebarHandle, SidebarProps>(function Sidebar(
       )}
       <SidebarSearchControl
         ref={searchInputRef}
-        onQueryChange={setSearchQuery}
+        onQueryChange={setRequestedQuery}
         showLogo={!fullScreen}
         filtersOpen={filtersOpen}
         filterActive={activeFilter !== 'all'}
