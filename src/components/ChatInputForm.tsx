@@ -145,8 +145,6 @@ export const ChatInputForm = React.memo(forwardRef<ChatInputFormHandle, ChatInpu
     prependText: (text: string) => setInput(prev => (prev.trim() ? `${text}\n\n${prev}` : text)),
   }));
 
-  useAutoResizeTextarea(textareaRef, input);
-
   const handlePaste = async (e: React.ClipboardEvent) => {
     const items = e.clipboardData?.items;
     if (!items) return;
@@ -244,6 +242,9 @@ export const ChatInputForm = React.memo(forwardRef<ChatInputFormHandle, ChatInpu
     onTranscript: handleTranscript,
     onEndpoint: handleDictationEndpoint,
   });
+  const isDictating = dictationState !== 'idle';
+
+  useAutoResizeTextarea(textareaRef, input, isDictating);
 
   const startVoiceInput = useCallback((mode: DictationMode) => {
     preDictationTextRef.current = input;
@@ -341,7 +342,6 @@ export const ChatInputForm = React.memo(forwardRef<ChatInputFormHandle, ChatInpu
     handleKeyDown(e);
   };
 
-  const isDictating = dictationState !== 'idle';
   const voiceLabel = dictationMode === 'push-to-talk'
     ? 'Release Space to send voice input'
     : isDictating

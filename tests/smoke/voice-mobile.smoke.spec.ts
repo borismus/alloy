@@ -233,6 +233,46 @@ test('conversation voice: holding Space records and release leaves the text to s
   expect(request.postDataJSON().userMessageContent).toBe(`Existing context ${transcript}`);
 });
 
+test('conversation voice: a long dictation keeps its newest words in view', async ({ page }) => {
+  // Regression: past the composer's max-height the box stopped growing and the
+  // words being spoken landed below the fold.
+  const transcript = Array.from({ length: 200 }, (_, i) => `word${i}`).join(' ');
+  const session = await installMockMicrophone(page, transcript, false);
+  await openConversation(page);
+  const textarea = page.locator('.input-row textarea');
+  const scroll = () => textarea.evaluate((el: HTMLTextAreaElement) => ({
+    top: el.scrollTop,
+    fromBottom: el.scrollHeight - el.clientHeight - el.scrollTop,
+  }));
+
+  await page.getByRole('button', { name: 'Start voice input' }).click();
+  await expect(textarea).toHaveValue(transcript);
+  await expect(textarea).toBeDisabled();
+  await expect.poll(async () => (await scroll()).fromBottom).toBeLessThan(2);
+  expect((await scroll()).top).toBeGreaterThan(100);
+
+  // Stopping hands the box back for editing, still showing the end. Focus lands
+  // a frame later and reveals the caret, so allow for the box's bottom padding.
+  await page.getByRole('button', { name: 'Stop voice input' }).click();
+  await expect.poll(() => session.stopSignals.length).toBe(1);
+  // Soniox answers after a network round trip, not within the same frame.
+  await page.waitForTimeout(100);
+  session.finish();
+  await expect(textarea).toBeFocused();
+  await page.waitForTimeout(100);
+  expect((await scroll()).fromBottom).toBeLessThan(20);
+
+  // Editing an earlier line by hand must not be pulled back to the end.
+  await textarea.evaluate((el: HTMLTextAreaElement) => {
+    el.setSelectionRange(0, 0);
+    el.scrollTop = 0;
+  });
+  await page.keyboard.type('Edited ');
+  await expect(textarea).toHaveValue(`Edited ${transcript}`);
+  await page.waitForTimeout(100);
+  expect((await scroll()).top).toBeLessThan(20);
+});
+
 test('conversation voice: the recording button shows a level meter', async ({ page }) => {
   await installMockMicrophone(page, 'Level meter check', false);
   await openConversation(page);
