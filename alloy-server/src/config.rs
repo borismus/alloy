@@ -18,6 +18,10 @@ pub struct RawConfig {
 
     #[serde(default)]
     pub default_model: Option<String>,
+    /// The effort level new work on `defaultModel` starts at; unset uses the
+    /// model's own default. Meaningless for any other model.
+    #[serde(default)]
+    pub default_effort: Option<String>,
 
     // SPA-facing UI fields. The Rust model layer doesn't use these, but the
     // single config parser must surface them to the SPA via `GET /api/config`.
@@ -250,6 +254,8 @@ pub struct EmailConfig {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Config {
     pub default_model: Option<String>,
+    /// See `RawConfig::default_effort`.
+    pub default_effort: Option<String>,
     pub providers: Vec<ProviderConfig>,
     pub serper_api_key: Option<String>,
     pub soniox_api_key: Option<String>,
@@ -279,6 +285,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             default_model: None,
+            default_effort: None,
             providers: Vec::new(),
             serper_api_key: None,
             soniox_api_key: None,
@@ -488,6 +495,7 @@ impl Config {
 
         Self {
             default_model: raw.default_model,
+            default_effort: raw.default_effort,
             providers,
             serper_api_key: raw.serper_api_key,
             soniox_api_key: raw.soniox_api_key,
@@ -1022,6 +1030,16 @@ pub(crate) fn splice_scalar(existing: &str, key: &str, value: &str) -> String {
     }
     let sep = if existing.ends_with('\n') { "" } else { "\n" };
     format!("{existing}{sep}{line}\n")
+}
+
+/// Remove a top-level `key: value` line, preserving every other line.
+pub(crate) fn remove_scalar(existing: &str, key: &str) -> String {
+    let prefix = format!("{key}:");
+    existing
+        .split('\n')
+        .filter(|line| !line.starts_with(&prefix))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 pub fn write_share_on_network(path: &Path, enabled: bool) -> anyhow::Result<()> {

@@ -230,7 +230,7 @@ pub fn builtin_tools() -> Vec<ToolDefinition> {
                 ("cron", "string", r#"Standard five-field cron: minute hour day-of-month month day-of-week. Examples: "*/5 * * * *" every 5 minutes, "0 8 * * *" daily at 8 AM, "0 8 * * 1" Monday at 8 AM."#),
                 ("timezone", "string", r#"Optional IANA timezone such as "America/Los_Angeles". Defaults to the server's local timezone and is persisted."#),
                 ("trigger_condition", "string", "Optional delivery condition. When present, the result is surfaced only when this condition is met and is not substantially unchanged from the last delivery."),
-                ("model", "string", r#"Optional provider/model id. Defaults to config.yaml defaultModel. Prefer economical models for frequent tasks."#),
+                ("model", "string", r#"Optional provider/model id. Defaults to config.yaml defaultModel, at defaultEffort. Prefer economical models for frequent tasks."#),
                 ("email", "boolean", "Optional. When true, each delivered result is also emailed (requires services.email in config.yaml). Off by default; only enable when the user asks to be emailed. Avoid for tasks that read private notes unless the user is fine emailing that content."),
             ],
             &["title", "prompt", "cron"],

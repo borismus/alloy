@@ -13,7 +13,8 @@ use axum::{
 use serde::{Deserialize, Serialize};
 
 use crate::config::{
-    create_config, splice_scalar, update_config, validate_config, CliAdapter, ProviderKind,
+    create_config, parse_raw_config, remove_scalar, splice_scalar, update_config, validate_config,
+    CliAdapter, ProviderKind,
 };
 use crate::{error::AppError, local, AppState};
 
@@ -46,6 +47,8 @@ struct ClientProvider {
 pub(crate) struct ClientConfig {
     version: Option<u32>,
     default_model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    default_effort: Option<String>,
     favorite_models: Vec<String>,
     external_editor: Option<String>,
     soniox_api_key: Option<String>,
@@ -120,6 +123,7 @@ pub(crate) async fn client_config(state: &AppState) -> Result<Option<ClientConfi
     Ok(Some(ClientConfig {
         version: raw.version,
         default_model: raw.default_model,
+        default_effort: raw.default_effort.filter(|effort| !effort.is_empty()),
         favorite_models: raw.favorite_models.unwrap_or_default(),
         external_editor: raw.external_editor,
         soniox_api_key: raw.soniox_api_key,
@@ -188,7 +192,16 @@ async fn put_favorites(
 #[serde(rename_all = "camelCase")]
 struct ModelPreferencesReq {
     default_model: String,
+    /// The default model's effort. `null` clears it. Left out, the saved one
+    /// stays for as long as the default model does.
+    #[serde(default, deserialize_with = "present")]
+    default_effort: Option<Option<String>>,
     favorite_models: Vec<String>,
+}
+
+/// Tells an explicit `null` (`Some(None)`) from a field left out (`None`).
+fn present<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Option<String>>, D::Error> {
+    Option::deserialize(d).map(Some)
 }
 
 async fn put_model_preferences(
@@ -204,8 +217,39 @@ async fn put_model_preferences(
         ));
     }
 
+    let requested = req.default_effort.clone().flatten().filter(|e| !e.is_empty());
+    if let Some(effort) = &requested {
+        // Written to YAML as is, so only what provider level names look like.
+        if !effort.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+            return Err(AppError::BadRequest(
+                "defaultEffort must be an effort level's name".into(),
+            ));
+        }
+    }
+    // A level the model doesn't take is dropped. One whose model isn't listed
+    // now (its provider is unreachable) is kept: every use checks it again.
+    let supported = match &requested {
+        Some(effort) => state
+            .model_cache
+            .listed_efforts(&req.default_model, &state.live.snapshot().config)
+            .await
+            .is_none_or(|levels| levels.contains(effort)),
+        None => false,
+    };
+
     edit_config(state, move |existing| {
-        splice_model_preferences(existing, &req.default_model, &req.favorite_models)
+        let effort = match &req.default_effort {
+            Some(_) => requested.filter(|_| supported),
+            None => saved_default(existing)
+                .filter(|(model, _)| *model == req.default_model)
+                .and_then(|(_, effort)| effort),
+        };
+        splice_model_preferences(
+            existing,
+            &req.default_model,
+            effort.as_deref(),
+            &req.favorite_models,
+        )
     })
     .await
 }
@@ -221,7 +265,13 @@ async fn put_value(
     Json(req): Json<ValueReq>,
 ) -> Result<Json<serde_json::Value>, AppError> {
     edit_config(state, move |existing| {
-        splice_scalar(existing, &req.key, &req.value)
+        let next = splice_scalar(existing, &req.key, &req.value);
+        // An effort belongs to the model it was saved with.
+        let model = |text: &str| saved_default(text).map(|(model, _)| model);
+        if req.key == "defaultModel" && model(existing) != model(&next) {
+            return remove_scalar(&next, "defaultEffort");
+        }
+        next
     })
     .await
 }
@@ -265,9 +315,34 @@ fn splice_favorites_block(existing: &str, block: &str) -> String {
     format!("{before_part}{block}{after}")
 }
 
+/// The default model and effort in raw config text.
+fn saved_default(text: &str) -> Option<(String, Option<String>)> {
+    let raw = parse_raw_config(text).ok()?;
+    Some((raw.default_model?, raw.default_effort))
+}
+
+/// Set `defaultEffort`, beside `defaultModel` when it's new, or remove it.
+fn splice_default_effort(existing: &str, effort: Option<&str>) -> String {
+    let Some(effort) = effort else {
+        return remove_scalar(existing, "defaultEffort");
+    };
+    let mut lines: Vec<&str> = existing.split('\n').collect();
+    let model_line = lines.iter().position(|l| l.starts_with("defaultModel:"));
+    let has_effort = lines.iter().any(|l| l.starts_with("defaultEffort:"));
+    let line = format!("defaultEffort: {effort}");
+    match model_line {
+        Some(at) if !has_effort => {
+            lines.insert(at + 1, &line);
+            lines.join("\n")
+        }
+        _ => splice_scalar(existing, "defaultEffort", effort),
+    }
+}
+
 fn splice_model_preferences(
     existing: &str,
     default_model: &str,
+    default_effort: Option<&str>,
     favorite_models: &[String],
 ) -> String {
     // A directly edited config may intentionally clear the default; preserve an
@@ -278,7 +353,8 @@ fn splice_model_preferences(
         default_model
     };
     let with_default = splice_scalar(existing, "defaultModel", default_value);
-    splice_favorites_block(&with_default, &render_favorites_block(favorite_models))
+    let with_effort = splice_default_effort(&with_default, default_effort);
+    splice_favorites_block(&with_effort, &render_favorites_block(favorite_models))
 }
 
 #[cfg(test)]
@@ -347,6 +423,7 @@ mod tests {
                 State(state),
                 Json(ModelPreferencesReq {
                     default_model: "model/a".into(),
+                    default_effort: None,
                     favorite_models: vec!["model/a".into()]
                 })
             )
@@ -402,7 +479,7 @@ mod tests {
     #[test]
     fn splices_model_preferences_together_without_losing_comments() {
         let existing = "version: 2\n# preferred models\ndefaultModel: old/default\nfavoriteModels:\n  - favorite/one\n# providers stay put\nproviders: []\n";
-        let next = splice_model_preferences(existing, "new/default", &["favorite/one".into()]);
+        let next = splice_model_preferences(existing, "new/default", None, &["favorite/one".into()]);
 
         assert!(next.contains("defaultModel: new/default"), "{next}");
         assert!(
@@ -417,9 +494,100 @@ mod tests {
         assert!(!next.contains("defaultModel: old/default"), "{next}");
 
         // Directly clearing the default writes a quoted empty scalar.
-        let cleared = splice_model_preferences(existing, "", &[]);
+        let cleared = splice_model_preferences(existing, "", None, &[]);
         assert!(cleared.contains("defaultModel: \"\""), "{cleared}");
         assert!(cleared.contains("favoriteModels: []"), "{cleared}");
+    }
+
+    #[tokio::test]
+    async fn saves_the_default_effort_with_its_model_and_never_leaves_a_stale_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.yaml");
+        let start = "version: 2\n# mine\ndefaultModel: agy-cli/neon\n# theirs\nproviders:\n  - id: agy-cli\n    kind: cli\n    adapter: agy\n";
+        create_config(&path, start).unwrap();
+        let state = crate::embed::build_app_state(dir.path()).await.unwrap();
+        let listed = |key: &str, efforts: &[&str]| -> crate::routes::models::ModelInfo {
+            crate::routes::models::ModelInfo {
+                key: key.into(),
+                name: key.into(),
+                provider: None,
+                local: false,
+                supports_images: None,
+                supports_pdfs: false,
+                max_pdf_bytes: None,
+                context_window: None,
+                context_window_source: None,
+                input_per_1m: None,
+                output_per_1m: None,
+                efforts: efforts.iter().map(|e| e.to_string()).collect(),
+                default_effort: None,
+            }
+        };
+        state.model_cache.set_provider(
+            "agy-cli",
+            vec![listed("agy-cli/neon", &["low", "high"]), listed("agy-cli/plain", &[])],
+            std::time::Duration::from_secs(60),
+        );
+        let save = |body: serde_json::Value| {
+            let req = Json(serde_json::from_value(body).unwrap());
+            let state = State(state.clone());
+            async { put_model_preferences(state, req).await.map(drop) }
+        };
+        let read = || std::fs::read_to_string(&path).unwrap();
+        let effort = || validate_config(&read()).unwrap().default_effort;
+        let neon = |effort: serde_json::Value| {
+            serde_json::json!({ "defaultModel": "agy-cli/neon", "defaultEffort": effort, "favoriteModels": [] })
+        };
+
+        // Both in one request, side by side, and served back.
+        save(neon("high".into())).await.unwrap();
+        assert!(
+            read().contains("# mine\ndefaultModel: agy-cli/neon\ndefaultEffort: high\n# theirs\n"),
+            "{}",
+            read()
+        );
+        let served = serde_json::to_value(client_config(&state).await.unwrap()).unwrap();
+        assert_eq!(served["defaultEffort"], "high");
+
+        // Favorites alone, from a client that doesn't send the effort, keep it.
+        save(serde_json::json!({ "defaultModel": "agy-cli/neon", "favoriteModels": ["agy-cli/plain"] }))
+            .await
+            .unwrap();
+        assert_eq!(effort().as_deref(), Some("high"));
+
+        // Auto, or a level the model doesn't take, clears it.
+        save(neon(serde_json::Value::Null)).await.unwrap();
+        assert!(!read().contains("defaultEffort"), "{}", read());
+        save(neon("low".into())).await.unwrap();
+        save(neon("ultra".into())).await.unwrap();
+        assert_eq!(effort(), None);
+
+        // Another model without an effort clears it, through either endpoint.
+        save(neon("low".into())).await.unwrap();
+        save(serde_json::json!({ "defaultModel": "agy-cli/plain", "favoriteModels": [] })).await.unwrap();
+        assert_eq!(effort(), None);
+        save(neon("low".into())).await.unwrap();
+        let value = |key: &str, value: &str| {
+            let req = Json(ValueReq { key: key.into(), value: value.into() });
+            let state = State(state.clone());
+            async { put_value(state, req).await.map(drop) }
+        };
+        value("externalEditor", "system").await.unwrap();
+        value("defaultModel", "agy-cli/neon").await.unwrap();
+        assert_eq!(effort().as_deref(), Some("low"));
+        value("defaultModel", "agy-cli/plain").await.unwrap();
+        assert_eq!(effort(), None);
+
+        // An unlisted model's levels are unknown: kept, and checked when used.
+        save(serde_json::json!({ "defaultModel": "asleep/m", "defaultEffort": "high", "favoriteModels": [] }))
+            .await
+            .unwrap();
+        assert_eq!(effort().as_deref(), Some("high"));
+
+        // Nothing that could write other YAML gets in.
+        let before = read();
+        assert!(matches!(save(neon("low\nx: y".into())).await, Err(AppError::BadRequest(_))));
+        assert_eq!(read(), before);
     }
 
     #[test]

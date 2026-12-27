@@ -300,20 +300,22 @@ impl ModelCache {
     /// The effort levels `key` takes, lowest first, discovering its provider
     /// first if needed. Empty for a model without them or one not listed.
     pub async fn efforts_or_discover(&self, key: &str, config: &Config) -> Vec<String> {
-        let Some(provider) = config
+        self.listed_efforts(key, config).await.unwrap_or_default()
+    }
+
+    /// As [`Self::efforts_or_discover`], but `None` when the model isn't
+    /// listed, as while its provider can't be reached: its levels are unknown.
+    pub async fn listed_efforts(&self, key: &str, config: &Config) -> Option<Vec<String>> {
+        let provider = config
             .providers
             .iter()
             .filter(|provider| key.starts_with(&format!("{}/", provider.id)))
-            .max_by_key(|provider| provider.id.len())
-        else {
-            return Vec::new();
-        };
+            .max_by_key(|provider| provider.id.len())?;
         self.models_for_provider(provider)
             .await
             .into_iter()
             .find(|model| model.key == key)
             .map(|model| model.efforts)
-            .unwrap_or_default()
     }
 
     /// Synchronous lookup over already-discovered models.

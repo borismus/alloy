@@ -31,9 +31,11 @@ pub async fn execute(registry: &ToolRegistry, input: &Value) -> Result<String, S
         )
     })?;
 
-    let model = match input_string(input, "model") {
-        Some(value) if !value.trim().is_empty() => value.trim().to_string(),
-        _ => current_default_model(registry).ok_or_else(|| {
+    // The default effort comes only with the default model. A level the model
+    // doesn't take is harmless: each run falls back to the model's own default.
+    let (model, effort) = match input_string(input, "model") {
+        Some(value) if !value.trim().is_empty() => (value.trim().to_string(), None),
+        _ => current_default(registry).ok_or_else(|| {
             "create_scheduled_task: no model specified and config has no defaultModel".to_string()
         })?,
     };
@@ -75,7 +77,7 @@ pub async fn execute(registry: &ToolRegistry, input: &Value) -> Result<String, S
         updated: now_iso,
         title: title.to_string(),
         model,
-        effort: None,
+        effort,
         enabled: true,
         email,
         prompt: prompt.to_string(),
@@ -293,7 +295,8 @@ fn optional_bool(input: &Value, name: &str) -> Result<Option<bool>, String> {
     }
 }
 
-fn current_default_model(registry: &ToolRegistry) -> Option<String> {
+/// The configured default model, with the effort saved for it.
+fn current_default(registry: &ToolRegistry) -> Option<(String, Option<String>)> {
     // Model preferences can change while the server is running. The registry's
     // resolved config is a startup snapshot, so consult Rust's canonical parser
     // before falling back to that snapshot.
@@ -302,9 +305,13 @@ fn current_default_model(registry: &ToolRegistry) -> Option<String> {
         .resolve("config.yaml")
         .ok()
         .and_then(|path| crate::config::Config::load(&path).ok())
-        .and_then(|config| config.default_model)
-        .or_else(|| registry.config.default_model.clone())
-        .filter(|model| !model.trim().is_empty())
+        .and_then(|config| Some((config.default_model?, config.default_effort)))
+        .or_else(|| {
+            let config = &registry.config;
+            Some((config.default_model.clone()?, config.default_effort.clone()))
+        })
+        .filter(|(model, _)| !model.trim().is_empty())
+        .map(|(model, effort)| (model, effort.filter(|e| !e.trim().is_empty())))
 }
 
 fn required<'a>(input: &'a Value, name: &str) -> Result<&'a str, String> {
@@ -499,16 +506,17 @@ mod tests {
         assert!(error.contains("exactly five fields"));
     }
 
-    #[test]
-    fn task_creation_reads_the_current_default_from_disk() {
+    #[tokio::test]
+    async fn task_creation_reads_the_current_default_from_disk() {
         let temp = tempfile::tempdir().unwrap();
         std::fs::write(
             temp.path().join("config.yaml"),
-            "version: 2\ndefaultModel: provider/new\nproviders: []\n",
+            "version: 2\ndefaultModel: provider/new\ndefaultEffort: high\nproviders: []\n",
         )
         .unwrap();
         let mut startup_config = crate::config::Config::default();
         startup_config.default_model = Some("provider/old".into());
+        startup_config.default_effort = Some("low".into());
         let registry = ToolRegistry::new(
             Arc::new(startup_config),
             Arc::new(crate::vault::Vault::new(temp.path().to_path_buf()).unwrap()),
@@ -516,9 +524,24 @@ mod tests {
             Arc::new(crate::skill_registry::SkillRegistry::new()),
         );
 
+        let create = |title: &str, model: &str| {
+            serde_json::json!({ "title": title, "prompt": "Go", "cron": "0 8 * * *", "model": model })
+        };
+        execute(&registry, &create("Default", "")).await.unwrap();
+        execute(&registry, &create("Named", "provider/other")).await.unwrap();
+        let mut made = Vec::new();
+        for entry in std::fs::read_dir(temp.path().join("tasks")).unwrap() {
+            let task = crate::tasks::model::load_one(&entry.unwrap().path()).await.unwrap();
+            made.push((task.title, task.model, task.effort));
+        }
+        made.sort();
         assert_eq!(
-            current_default_model(&registry).as_deref(),
-            Some("provider/new")
+            made,
+            vec![
+                ("Default".into(), "provider/new".into(), Some("high".into())),
+                // The default effort is the default model's alone.
+                ("Named".into(), "provider/other".into(), None),
+            ]
         );
     }
 
