@@ -637,6 +637,9 @@ pub(crate) async fn read_turn(
     // surface each tool call once.
     let mut seen_tool_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut session_id: Option<String> = None;
+    // A text block after earlier text (a note between tool calls, then the
+    // answer) starts a new paragraph; streamed as is, they ran together.
+    let mut new_paragraph = false;
 
     if *cancel.borrow() {
         super::kill_tree(child);
@@ -657,9 +660,18 @@ pub(crate) async fn read_turn(
                                 if let Some(thinking) = partial_thinking_delta(&v) {
                                     let _ = delta_tx.send(ProviderStreamEvent::Thinking(thinking.to_string()));
                                 }
+                                if starts_text_block(&v) && !content.trim().is_empty() {
+                                    new_paragraph = true;
+                                }
                                 if let Some(text) = partial_text_delta(&v) {
-                                    content.push_str(text);
-                                    let _ = delta_tx.send(ProviderStreamEvent::Content(text.to_string()));
+                                    let text = if std::mem::take(&mut new_paragraph) {
+                                        let gap = if content.ends_with("\n\n") { "" } else if content.ends_with('\n') { "\n" } else { "\n\n" };
+                                        format!("{gap}{text}")
+                                    } else {
+                                        text.to_string()
+                                    };
+                                    content.push_str(&text);
+                                    let _ = delta_tx.send(ProviderStreamEvent::Content(text));
                                 }
                             }
                             // Claude Code runs its tool loop internally; surface
@@ -895,6 +907,12 @@ fn user_message_content(text: &str, attachments: &[AttachmentData]) -> Value {
     Value::Array(parts)
 }
 
+/// Whether a wrapped `stream_event` starts a text block.
+fn starts_text_block(v: &Value) -> bool {
+    let event = &v["event"];
+    event["type"] == "content_block_start" && event["content_block"]["type"] == "text"
+}
+
 /// Extract incremental visible text from a wrapped `stream_event`.
 fn partial_text_delta(v: &Value) -> Option<&str> {
     let event = v.get("event")?;
@@ -978,6 +996,44 @@ fn tool_result_text(content: Option<&Value>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn text_after_a_tool_call_starts_a_new_paragraph() {
+        // Claude Code's stream: a note, a tool call, then the answer, each text
+        // its own block. They used to be joined as "…checks.Two failures…".
+        let block = |text: &str| {
+            [
+                json!({"type":"stream_event","event":{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}}),
+                json!({"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":text}}}),
+            ]
+        };
+        let mut lines: Vec<Value> = block("Now I'll run the checks.").into();
+        lines.push(json!({"type":"stream_event","event":{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"t1","name":"Bash","input":{}}}}));
+        lines.extend(block("Two failures, both old."));
+        lines.extend(block("Done."));
+        lines.push(json!({"type":"result","subtype":"success","is_error":false,"result":"Done."}));
+        let script = lines.iter().map(|l| format!("'{}'", l.to_string().replace('\'', "'\\''"))).collect::<Vec<_>>().join(" ");
+        let mut child = tokio::process::Command::new("sh")
+            .arg("-c")
+            .arg(format!("printf '%s\\n' {script}"))
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let (_cancel_tx, cancel) = tokio::sync::watch::channel(false);
+        let turn = read_turn(&mut child, &tx, &crate::types::NullSink, cancel).await.unwrap();
+        let expected = "Now I'll run the checks.\n\nTwo failures, both old.\n\nDone.";
+        assert_eq!(turn.result.content, expected);
+        // What streamed to the page reads the same as what was saved.
+        let mut streamed = String::new();
+        while let Ok(event) = rx.try_recv() {
+            if let ProviderStreamEvent::Content(text) = event {
+                streamed.push_str(&text);
+            }
+        }
+        assert_eq!(streamed, expected);
+    }
 
     fn user(content: &str) -> ChatMessage {
         ChatMessage::User {
