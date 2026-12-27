@@ -533,6 +533,31 @@ describe('ChatInterface threads', () => {
     expect(onNavigateToConversation).toHaveBeenCalledWith('2026-12-24-2331-71e2');
   });
 
+  it('shows a chat that became a VM thread with what was said, then the brief', () => {
+    const chat = withMessages('when I search I see a flash, fix it', 'On it: the agent will trace the flash first.');
+    renderThread({
+      ...chat,
+      model: 'claude-cli/opus',
+      workspace: { agent: 'claude', repo: 'borismus/alloy' },
+      messages: [
+        ...chat.messages,
+        { id: 'n1', role: 'log', timestamp: chat.created, content: 'Moved to a VM thread.' },
+        { id: 'b1', role: 'user', timestamp: chat.created, content: 'Fix the flash in sidebar search.' },
+        { id: 'a2', role: 'assistant', timestamp: chat.created, content: 'Fixed: draft PR opened.' },
+      ],
+    });
+
+    // The user's own message stays theirs; the brief after the move is the brief.
+    const own = document.querySelector('.message.user')!;
+    expect(own.textContent).toContain('when I search I see a flash');
+    expect(screen.getByText('Moved to a VM thread.')).toBeTruthy();
+    const task = screen.getByRole('region', { name: 'Brief' });
+    expect(task.textContent).toContain('Fix the flash in sidebar search.');
+    expect(task.textContent).not.toContain('I see a flash');
+    // No parent to go back to: it is the conversation the user started.
+    expect(document.querySelector('.item-header-subtitle')!.textContent).toBe('VM thread');
+  });
+
   it('gives an ordinary thread its way back and nothing else', () => {
     const { onNavigateToConversation } = renderThread(thread({}));
 

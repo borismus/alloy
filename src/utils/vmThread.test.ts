@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { agentModels, briefText, isVmThread } from './vmThread';
+import { agentModels, briefIndex, briefText, isVmThread, RECAST_NOTICE } from './vmThread';
 
 describe('isVmThread', () => {
   it('is a conversation with a workspace', () => {
@@ -29,5 +29,19 @@ describe('agentModels', () => {
       { key: 'openrouter/anthropic/claude-sonnet-4.6', name: 'Sonnet 4.6' },
     ];
     expect(agentModels('claude-cli/opus', models).map(m => m.key)).toEqual(['claude-cli/opus', 'claude-cli/sonnet']);
+  });
+});
+
+describe('briefIndex', () => {
+  const message = (role: 'user' | 'assistant' | 'log', content: string) =>
+    ({ id: content, role, timestamp: 'x', content });
+  it('is the first message of a VM thread, the one after the move in a recast chat, and none otherwise', () => {
+    const workspace = { agent: 'claude' };
+    expect(briefIndex({ workspace, messages: [message('user', 'brief')] })).toBe(0);
+    expect(briefIndex({
+      workspace,
+      messages: [message('user', 'hi'), message('assistant', 'on it'), message('log', RECAST_NOTICE), message('user', 'brief')],
+    })).toBe(3);
+    expect(briefIndex({ messages: [message('user', 'hi')] })).toBe(-1);
   });
 });

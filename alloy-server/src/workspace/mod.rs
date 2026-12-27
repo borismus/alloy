@@ -635,8 +635,11 @@ fn system_prompt(repo: Option<&str>, memory: Option<&str>) -> String {
          /work/.local/bin. What you install with pip, npm (including -g), cargo, go or uv goes \
          under /work and is still there next turn; anything else is gone when the turn ends. After a few \
          idle days, build output, node_modules and download caches under /work are cleared to save \
-         disk: rebuild or reinstall them when they're missing. Don't download other browsers or large tools \
-         only to double-check your work. Links (symlinks) are deleted from /out. Nobody \
+         disk: rebuild or reinstall them when they're missing. If a project's own Playwright \
+         wants a different Chromium build than the one installed, run `npx playwright install \
+         --only-shell chromium` in the project; it downloads into /work and is kept. WebKit and \
+         Firefox can't run here: say so when a project's tests need them. Don't download other \
+         browsers or large tools only to double-check your work. Links (symlinks) are deleted from /out. Nobody \
          is watching while you work, so don't stop to ask questions: make reasonable \
          assumptions, say what they were, and finish the task. The user may reply later; you \
          will resume this session then.\n\n",
@@ -656,8 +659,7 @@ fn system_prompt(repo: Option<&str>, memory: Option<&str>) -> String {
         prompt += &format!("# The user's memory note\n\n{memory}\n\n");
     }
     prompt += "Begin your final reply with one or two sentences summing up the outcome, with any \
-               links (such as the pull request); they are posted back to the conversation that \
-               started you.";
+               links (such as the pull request): the user reads it here.";
     prompt
 }
 
@@ -737,10 +739,10 @@ pub async fn execute_tool(registry: &Arc<ToolRegistry>, ctx: &ToolContext, input
         .conversation_id
         .as_deref()
         .and_then(|c| c.strip_prefix("conversations/"))
-        .ok_or("spawn_vm_thread needs a conversation to report back to.")?;
-    let started = caller
+        .ok_or("spawn_vm_thread needs a conversation to start from.")?;
+    let spawned = caller
         .runtime
-        .spawn(crate::threads::ThreadSpec {
+        .spawn_vm(crate::threads::ThreadSpec {
             parent_id: parent_id.to_string(),
             title,
             brief,
@@ -751,12 +753,19 @@ pub async fn execute_tool(registry: &Arc<ToolRegistry>, ctx: &ToolContext, input
             effort,
         })
         .await?;
-    Ok(format!(
-        "Started VM thread [[{}]] on {model}. It runs in the background; when it ends, a \
-         summary and links to its files will be posted in this conversation. Give the user the \
-         link.",
-        started.path
-    ))
+    Ok(match spawned {
+        crate::threads::Spawned::Thread(started) => format!(
+            "Started VM thread [[{}]] on {model}. It runs in the background, and its result and \
+             files stay in the thread. Give the user the link.",
+            started.path
+        ),
+        crate::threads::Spawned::Recast => format!(
+            "This conversation becomes the VM thread when your reply ends: the agent ({model}) \
+             starts here from your brief, which the user will see below your reply. Finish with \
+             one or two short lines on what the agent will do; don't repeat the brief, and give \
+             no link."
+        ),
+    })
 }
 
 /// Stop the VM of a workspace thread that was interrupted.

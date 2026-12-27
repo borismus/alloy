@@ -411,9 +411,20 @@ export async function reconnectToActiveSessions(
     return; // Server not reachable
   }
 
+  // One stream per conversation: a chat that became a VM thread has its own
+  // finished turn and the agent's running one. Starting a second stream
+  // aborts the first, and that would stop the agent, so take the running one.
+  const shown = new Map<string, ActiveSession>();
   for (const session of activeSessions) {
     if (onlyConversationId && session.conversationId !== onlyConversationId) continue;
     if (session.status !== 'streaming' && session.status !== 'complete') continue;
+    const kept = shown.get(session.conversationId);
+    if (!kept || (kept.status !== 'streaming' && session.status === 'streaming')) {
+      shown.set(session.conversationId, session);
+    }
+  }
+
+  for (const session of shown.values()) {
 
     const convId = session.conversationId;
     const controller = callbacks.startStreaming(convId);

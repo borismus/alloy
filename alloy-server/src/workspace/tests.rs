@@ -254,11 +254,11 @@ impl Harness {
         panic!("no conversation {id}");
     }
 
-    /// Wait for the thread to end and its outcome to reach the parent.
+    /// Wait for the thread to end and its slot to be free.
     async fn settle(&self, id: &str) -> serde_yaml::Value {
         for _ in 0..500 {
             let thread = self.conversation(id);
-            if thread["threadStatus"].as_str() != Some("running") && thread.get("threadReported").is_some() {
+            if thread["threadStatus"].as_str() != Some("running") && self.runtime.unsettled.load(std::sync::atomic::Ordering::SeqCst) == 0 {
                 return thread;
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
@@ -320,6 +320,15 @@ impl Harness {
         dir.trim().to_string()
     }
 
+    /// Replace the parent chat's messages (YAML list items).
+    fn write_parent(&self, messages: &str) {
+        std::fs::write(
+            self.dir.path().join("vault/conversations/parent-planning.yaml"),
+            format!("id: parent\ntitle: Planning\nmodel: claude/opus\ncreated: x\nupdated: x\nmessages:\n{messages}"),
+        )
+        .unwrap();
+    }
+
     fn claude_runs(&self) -> Vec<Exec> {
         self.sandbox.log.lock().unwrap().execs.iter().filter(|e| e.argv[0] == "claude").cloned().collect()
     }
@@ -332,6 +341,8 @@ impl Harness {
 #[tokio::test]
 async fn from_a_cloud_chat_a_task_starts_at_once() {
     let h = harness(true, Agent::Answers, true);
+    // Past its first exchange, a chat starts the VM thread as one of its own.
+    h.write_parent("- id: m1\n  role: user\n  content: hi\n- id: m2\n  role: assistant\n  content: hello\n- id: m3\n  role: user\n  content: now build it\n");
     let result = h.call(json!({ "title": "Add a haiku", "brief": "Add haiku.md" })).await;
     assert_ne!(result.is_error, Some(true), "{}", result.content);
     assert!(result.content.starts_with("Started VM thread [[conversations/"), "{}", result.content);
@@ -342,6 +353,45 @@ async fn from_a_cloud_chat_a_task_starts_at_once() {
     assert_eq!(thread["workspace"]["agent"].as_str(), Some("claude"));
     assert_eq!(thread["threadStatus"].as_str(), Some("done"));
     assert_eq!(h.claude_runs().len(), 1, "it ran in its VM");
+}
+
+/// Asked for a VM thread in its first reply, a chat becomes the VM thread
+/// itself rather than leaving the user two conversations for one request.
+#[tokio::test]
+async fn a_chats_first_reply_turns_the_chat_into_the_vm_thread() {
+    let h = harness(true, Agent::Answers, true);
+    h.write_parent("- id: m1\n  role: user\n  content: when I search I see a flash, fix it\n");
+    let result = h.call(json!({ "title": "Fix the search flash", "brief": "Fix the flash in sidebar search" })).await;
+    assert_ne!(result.is_error, Some(true), "{}", result.content);
+    assert!(result.content.starts_with("This conversation becomes the VM thread"), "{}", result.content);
+    // A second VM thread in the same reply is one of its own.
+    let second = h.call(json!({ "title": "Another", "brief": "Something else" })).await;
+    assert!(second.content.starts_with("Started VM thread [[conversations/"), "{}", second.content);
+    let other = second.content.split("[[conversations/").nth(1).unwrap().split('-').take(5).collect::<Vec<_>>().join("-");
+    h.settle(&other).await;
+
+    let chat = h.settle("parent").await;
+    assert_eq!(chat["workspace"]["agent"].as_str(), Some("claude"));
+    assert_eq!(chat["threadStatus"].as_str(), Some("done"));
+    assert_eq!(chat["model"].as_str(), Some("claude/opus"));
+    assert_eq!(chat["title"].as_str(), Some("Fix the search flash"));
+    assert!(chat.get("parentId").is_none(), "{chat:?}");
+    let messages = chat["messages"].as_sequence().unwrap();
+    let said: Vec<(&str, &str)> =
+        messages.iter().map(|m| (m["role"].as_str().unwrap(), m["content"].as_str().unwrap())).collect();
+    assert_eq!(
+        said[..3],
+        [
+            ("user", "when I search I see a flash, fix it"),
+            ("log", crate::threads::RECAST_NOTICE),
+            ("user", "Fix the flash in sidebar search"),
+        ]
+    );
+    assert_eq!(said[3].0, "assistant");
+    // The agent started from the brief alone, not the user's first message.
+    let runs = h.claude_runs();
+    let first = (1..=runs.len()).map(|n| h.stdin(n)).find(|s| s.contains("Fix the flash in sidebar search")).unwrap();
+    assert!(!first.contains("I see a flash"), "{first}");
 }
 
 #[tokio::test]
@@ -408,7 +458,7 @@ async fn the_tool_is_offered_in_a_chat_wherever_a_vm_and_a_claude_token_are() {
 }
 
 #[tokio::test]
-async fn a_workspace_runs_in_its_vm_reports_back_and_resumes_on_reply() {
+async fn a_workspace_runs_in_its_vm_and_resumes_on_reply() {
     let h = harness(true, Agent::Answers, true);
     let id = h.approve(None).await;
     let thread = h.settle(&id).await;
@@ -418,9 +468,9 @@ async fn a_workspace_runs_in_its_vm_reports_back_and_resumes_on_reply() {
     assert_eq!(thread["threadStatus"].as_str(), Some("done"));
     let messages = thread["messages"].as_sequence().unwrap();
     assert_eq!(messages.last().unwrap()["content"].as_str(), Some("Opened the pull request (run 1)."));
+    // Nothing is posted back in the parent.
     let parent = h.conversation("parent");
-    let notice = parent["messages"].as_sequence().unwrap().last().unwrap()["content"].as_str().unwrap().to_string();
-    assert!(notice.starts_with("**Thread finished:**") && notice.contains("Opened the pull request"), "{notice}");
+    assert_eq!(parent["messages"].as_sequence().unwrap().len(), 1);
 
     // It ran in its own VM, sharing only its own folders outside the vault,
     // and the VM was deleted after.
@@ -518,10 +568,6 @@ async fn what_the_agent_puts_in_out_lands_in_the_vault_linked_under_its_reply() 
         "{FILES_PREFIX}[index.html](<vault:{output}/index.html>) · [and 1 more file](<vault:{output}>)"
     );
     assert!(reply.ends_with(&format!("\n\n{line}")), "{reply}");
-    // And the parent's notice carries the same line after the summary.
-    let parent = h.conversation("parent");
-    let notice = parent["messages"].as_sequence().unwrap().last().unwrap()["content"].as_str().unwrap().to_string();
-    assert!(notice.contains("Opened the pull request") && notice.ends_with(&line), "{notice}");
 
     // The link the agent made to the memory note is gone: the VM can't
     // point the vault at anything.
@@ -959,6 +1005,19 @@ async fn escape_a_workspace_vm_sees_only_its_own_folders_turn_after_turn() {
     .await;
     assert!(ok && shown.contains("BROWSER from the page"), "{shown}");
 
+    // A project pinned to another Playwright downloads the browser it wants
+    // into /work, and it launches.
+    let (ok, pinned) = in_vm(
+        &sandbox,
+        &name,
+        &[],
+        "mkdir -p /work/pinned && cd /work/pinned && npm init -y >/dev/null && \
+         npm install --silent playwright@1.57.0 && npx playwright install --only-shell chromium >/dev/null && \
+         node -e \"require('./node_modules/playwright').chromium.launch().then(b => { console.log('PINNED ' + b.version()); return b.close(); })\"",
+    )
+    .await;
+    assert!(ok && pinned.contains("PINNED 143."), "{pinned}");
+
     // The everyday tools are there, and what the agent installs without root
     // lands in /work, so the next turn still has it.
     let (ok, tools) = in_vm(
@@ -971,6 +1030,16 @@ async fn escape_a_workspace_vm_sees_only_its_own_folders_turn_after_turn() {
     )
     .await;
     assert!(ok && tools.contains("Hello, world!") && tools.contains("INSTALLED"), "{tools}");
+
+    // A process left behind is reaped, not kept as a zombie: PID 1 is an init.
+    let (_, zombies) = in_vm(
+        &sandbox,
+        &name,
+        &[],
+        "(sleep 1 &); sleep 3; grep -l '^State:.*Z' /proc/[0-9]*/status 2>/dev/null | wc -l",
+    )
+    .await;
+    assert_eq!(zombies.trim(), "0", "an orphaned process stayed a zombie");
 
     // The next turn is a new VM from the image: the task's folders are
     // there, anything else the last one wrote is gone, and it's as sealed.
@@ -996,6 +1065,9 @@ async fn escape_the_github_token_cannot_touch_the_default_branch_or_other_repos(
         private_key_path: std::env::var("ALLOY_TEST_GITHUB_APP_KEY").expect("ALLOY_TEST_GITHUB_APP_KEY"),
     };
     let repo = std::env::var("ALLOY_TEST_GITHUB_REPO").expect("ALLOY_TEST_GITHUB_REPO");
+    // A chat is told which repositories the App can work in; this is one.
+    let reachable = github::reachable_repos(&app).await.unwrap();
+    assert!(reachable.contains(&repo), "{reachable:?}");
     let token = github::repo_token(&app, &repo).await.unwrap();
     let sandbox = sandbox::apple_container();
     let dir = tempfile::tempdir().unwrap();

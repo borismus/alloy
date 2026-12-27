@@ -8,6 +8,16 @@ of the corresponding GitHub release, so add a section here before bumping.
 
 - **Your default can include an effort.** Pick a level in the model picker, then Set default beside it, and new conversations and scheduled tasks start with that model at that level. The picker shows both on the default's row and puts the dot on your saved level. It now stays open when you pick a level. Existing conversations and tasks keep their own.
 
+## 0.6.3
+
+- **"Build me…" makes one conversation, not two.** When a chat's first reply starts a VM thread, the chat itself becomes the VM thread. It shows your message and the model's reply, then "Moved to a VM thread", the brief, and the agent's work. A VM thread started later in a chat, or from a local model, is still a conversation of its own.
+- **Threads no longer post back.** A thread's or VM thread's result stays in the thread, and the chat that started it just links to it.
+- **VMs run tests more like a real machine.** Processes that exit are cleaned up instead of piling up. A project that pins its own Playwright can fetch the Chromium it wants, and it's kept for later turns. WebKit and the Tauri libraries aren't in the VM; the agent says so when a task needs them.
+- **Clearer GitHub setup.** When the GitHub App isn't installed on a repository, or its default branch isn't protected enough, the error links to the page that fixes it and says what to add. The default branch's ruleset must now require at least one approval. The chat model knows which repositories the App can work in, so it no longer spends turns hunting for the right one.
+- **Paragraph breaks in Claude Code replies.** Text that came after a tool call used to run on from the text before it.
+- **Conversations are dated by your day.** An evening chat used to get tomorrow's date (in UTC) next to your local time.
+- **No flash when searching.** The sidebar list redraws once per search instead of flickering as results arrive.
+
 ## 0.6.2
 
 - **Auto effort is easy to tell apart.** The picker button used to show Auto as an empty meter, which looked almost like the lowest level. It now shows a small AUTO chip over the bars, and the bars are a little taller at every level.
