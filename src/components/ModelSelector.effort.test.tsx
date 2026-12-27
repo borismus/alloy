@@ -43,7 +43,8 @@ function Harness({ model, effort, favorites = models.map(m => m.key), onEffort =
 }
 
 const trigger = () => screen.getByRole('button', { name: /^Model:/ });
-const bars = () => [...trigger().querySelectorAll('[data-effort] > span')].map(b => b.className.includes('meterBarOn'));
+const meter = () => trigger().querySelector('[data-effort]');
+const bars = () => [...(meter()?.querySelectorAll('[class*=meterBar]') ?? [])].map(b => b.className.includes('meterBarOn'));
 
 afterEach(cleanup);
 
@@ -73,12 +74,15 @@ describe('ModelSelector effort', () => {
     render(<Harness model="codex-cli/gpt-6.3-astra" />);
     // Unset is the model's default: Low, one of six.
     expect(bars()).toEqual([true, false, false, false, false, false]);
+    // The lowest level shows its bar, not a label.
+    expect(meter()?.textContent).toBe('');
     cleanup();
 
     render(<Harness model="claude-cli/opus" />);
-    // No default is Auto: none filled.
+    // No default is Auto: none filled, and the meter says so over the bars.
     expect(trigger().getAttribute('aria-label')).toBe('Model: Claude Opus 5.6, Auto effort');
     expect(bars()).toEqual([false, false, false, false, false]);
+    expect(meter()?.textContent).toBe('Auto');
   });
 
   it('chooses an effort in the picker\'s last row, with the default marked', async () => {
