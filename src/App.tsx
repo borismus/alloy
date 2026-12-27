@@ -24,6 +24,7 @@ import { NoteViewer } from './components/NoteViewer';
 import { OutputView } from './components/OutputView';
 import { loadOutputs, outputFolderOf, threadFor } from './services/vaultFiles';
 import { isVmThread } from './utils/vmThread';
+import { newConversationId } from './utils/ids';
 import { effortAfterSwitch, resolveModelChoice, withEffort } from './utils/effort';
 import { FileOpenerContext } from './contexts/FileOpenerContext';
 import { FindInConversation, FindInConversationHandle } from './components/FindInConversation';
@@ -1057,12 +1058,9 @@ function AppContent() {
     }
 
     const now = new Date();
-    const date = now.toISOString().split('T')[0];
-    const time = now.toTimeString().slice(0, 5).replace(':', '');
-    const hash = Math.random().toString(16).slice(2, 6);
 
     const newConversation: Conversation = {
-      id: `${date}-${time}-${hash}`,
+      id: newConversationId(now),
       created: now.toISOString(),
       updated: now.toISOString(),
       model: model,
@@ -1378,10 +1376,7 @@ function AppContent() {
     // Create a new conversation with the task response as context
     // Use standard ID format (YYYY-MM-DD-HHMM-hash) to match vault watcher expectations
     const now = new Date();
-    const date = now.toISOString().split('T')[0];
-    const time = now.toTimeString().slice(0, 5).replace(':', '');
-    const hash = Math.random().toString(16).slice(2, 6);
-    const newId = `${date}-${time}-${hash}`;
+    const newId = newConversationId(now);
     const nowISO = now.toISOString();
     const defaultModel = getDefaultModel() || task.model;
 
