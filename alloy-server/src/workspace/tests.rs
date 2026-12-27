@@ -320,6 +320,15 @@ impl Harness {
         dir.trim().to_string()
     }
 
+    /// Replace the parent chat's messages (YAML list items).
+    fn write_parent(&self, messages: &str) {
+        std::fs::write(
+            self.dir.path().join("vault/conversations/parent-planning.yaml"),
+            format!("id: parent\ntitle: Planning\nmodel: claude/opus\ncreated: x\nupdated: x\nmessages:\n{messages}"),
+        )
+        .unwrap();
+    }
+
     fn claude_runs(&self) -> Vec<Exec> {
         self.sandbox.log.lock().unwrap().execs.iter().filter(|e| e.argv[0] == "claude").cloned().collect()
     }
@@ -332,6 +341,8 @@ impl Harness {
 #[tokio::test]
 async fn from_a_cloud_chat_a_task_starts_at_once() {
     let h = harness(true, Agent::Answers, true);
+    // Past its first exchange, a chat starts the VM thread as one of its own.
+    h.write_parent("- id: m1\n  role: user\n  content: hi\n- id: m2\n  role: assistant\n  content: hello\n- id: m3\n  role: user\n  content: now build it\n");
     let result = h.call(json!({ "title": "Add a haiku", "brief": "Add haiku.md" })).await;
     assert_ne!(result.is_error, Some(true), "{}", result.content);
     assert!(result.content.starts_with("Started VM thread [[conversations/"), "{}", result.content);
@@ -342,6 +353,45 @@ async fn from_a_cloud_chat_a_task_starts_at_once() {
     assert_eq!(thread["workspace"]["agent"].as_str(), Some("claude"));
     assert_eq!(thread["threadStatus"].as_str(), Some("done"));
     assert_eq!(h.claude_runs().len(), 1, "it ran in its VM");
+}
+
+/// Asked for a VM thread in its first reply, a chat becomes the VM thread
+/// itself rather than leaving the user two conversations for one request.
+#[tokio::test]
+async fn a_chats_first_reply_turns_the_chat_into_the_vm_thread() {
+    let h = harness(true, Agent::Answers, true);
+    h.write_parent("- id: m1\n  role: user\n  content: when I search I see a flash, fix it\n");
+    let result = h.call(json!({ "title": "Fix the search flash", "brief": "Fix the flash in sidebar search" })).await;
+    assert_ne!(result.is_error, Some(true), "{}", result.content);
+    assert!(result.content.starts_with("This conversation becomes the VM thread"), "{}", result.content);
+    // A second VM thread in the same reply is one of its own.
+    let second = h.call(json!({ "title": "Another", "brief": "Something else" })).await;
+    assert!(second.content.starts_with("Started VM thread [[conversations/"), "{}", second.content);
+    let other = second.content.split("[[conversations/").nth(1).unwrap().split('-').take(5).collect::<Vec<_>>().join("-");
+    h.settle(&other).await;
+
+    let chat = h.settle("parent").await;
+    assert_eq!(chat["workspace"]["agent"].as_str(), Some("claude"));
+    assert_eq!(chat["threadStatus"].as_str(), Some("done"));
+    assert_eq!(chat["model"].as_str(), Some("claude/opus"));
+    assert_eq!(chat["title"].as_str(), Some("Fix the search flash"));
+    assert!(chat.get("parentId").is_none(), "{chat:?}");
+    let messages = chat["messages"].as_sequence().unwrap();
+    let said: Vec<(&str, &str)> =
+        messages.iter().map(|m| (m["role"].as_str().unwrap(), m["content"].as_str().unwrap())).collect();
+    assert_eq!(
+        said[..3],
+        [
+            ("user", "when I search I see a flash, fix it"),
+            ("log", crate::threads::RECAST_NOTICE),
+            ("user", "Fix the flash in sidebar search"),
+        ]
+    );
+    assert_eq!(said[3].0, "assistant");
+    // The agent started from the brief alone, not the user's first message.
+    let runs = h.claude_runs();
+    let first = (1..=runs.len()).map(|n| h.stdin(n)).find(|s| s.contains("Fix the flash in sidebar search")).unwrap();
+    assert!(!first.contains("I see a flash"), "{first}");
 }
 
 #[tokio::test]

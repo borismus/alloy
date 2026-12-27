@@ -438,6 +438,59 @@ pub async fn create_thread_conversation(vault: &Vault, t: NewThread<'_>) -> anyh
     Ok(path)
 }
 
+/// How many of a conversation's messages are the user's.
+pub async fn user_message_count(vault: &Vault, conversation_id: &str) -> anyhow::Result<usize> {
+    let path = find_conversation_file(vault, conversation_id).await?;
+    let conversation: Conversation = serde_yaml::from_str(&fs::read_to_string(&path).await?)?;
+    Ok(conversation.messages.iter().filter(|m| m.get("role").and_then(Value::as_str) == Some("user")).count())
+}
+
+/// A chat turning into the VM thread its first reply started.
+pub struct Recast<'a> {
+    pub model: &'a str,
+    pub host: &'a str,
+    pub private: bool,
+    pub workspace: &'a crate::workspace::WorkspaceHeader,
+    pub effort: Option<&'a str>,
+    /// Shown, never sent to a model: says what happened.
+    pub notice: &'a str,
+    /// The brief, the agent's first message.
+    pub message_id: &'a str,
+    pub brief: &'a str,
+}
+
+/// Make a chat the VM thread its first reply asked for: it runs as a VM
+/// thread from here on, with the brief after what was said so far.
+pub async fn recast_into_vm_thread(vault: &Vault, conversation_id: &str, r: Recast<'_>) -> anyhow::Result<()> {
+    let _lock = lock_conversation(vault, conversation_id).await;
+    let path = find_conversation_file(vault, conversation_id).await?;
+    let mut conversation: Conversation = serde_yaml::from_str(&fs::read_to_string(&path).await?)?;
+    let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let message = |id: String, role: &str, content: &str| {
+        let mut m = serde_yaml::Mapping::new();
+        m.insert("id".into(), id.into());
+        m.insert("role".into(), role.into());
+        m.insert("timestamp".into(), now.clone().into());
+        m.insert("content".into(), content.into());
+        Value::Mapping(m)
+    };
+    conversation.messages.push(message(crate::threads::new_message_id(), "log", r.notice));
+    conversation.messages.push(message(r.message_id.to_string(), "user", r.brief));
+    conversation.model = r.model.to_string();
+    conversation.thread_status = Some("running".into());
+    conversation.thread_host = Some(r.host.to_string());
+    conversation.workspace = Some(serde_yaml::to_value(r.workspace)?);
+    if let Some(effort) = r.effort {
+        conversation.effort = Some(effort.to_string());
+    }
+    if r.private {
+        conversation.private = Some(true);
+    }
+    conversation.updated = now;
+    write_atomic(&path, &serde_yaml::to_string(&conversation)?).await?;
+    Ok(())
+}
+
 /// Record a thread's status: `running`, `done` or `failed`.
 pub async fn set_thread_status(vault: &Vault, conversation_id: &str, status: &str) -> anyhow::Result<()> {
     let _lock = lock_conversation(vault, conversation_id).await;

@@ -49,6 +49,9 @@ use crate::{
 pub const MAX_RUNNING: usize = 3;
 /// How long a thread may run before it is stopped and marked failed.
 pub const TIMEOUT: Duration = Duration::from_secs(30 * 60);
+/// How long a recast waits after the chat's reply before changing the
+/// conversation, so the app has taken in the reply first.
+const RECAST_SETTLE: Duration = Duration::from_millis(500);
 /// How long a stopped thread gets to record what it had before it is marked.
 const STOP_GRACE: Duration = Duration::from_secs(30);
 
@@ -106,6 +109,30 @@ pub struct Started {
     /// `conversations/<file stem>`, for a `[[...]]` link.
     pub path: String,
 }
+
+/// What became of a VM thread asked for.
+pub enum Spawned {
+    /// It started as a conversation of its own.
+    Thread(Started),
+    /// The chat itself becomes the VM thread once its reply ends.
+    Recast,
+}
+
+/// A thread's first turn, as `ThreadRuntime::launch` starts it.
+struct Launch {
+    message_id: String,
+    content: String,
+    model: String,
+    effort: Option<String>,
+    system_prompt: Option<String>,
+    runs_locally: bool,
+    cloud_trust_only: bool,
+    workspace: bool,
+}
+
+/// What a recast chat shows where it became a VM thread.
+/// Mirrored in src/utils/vmThread.ts, which shows the brief after it.
+pub const RECAST_NOTICE: &str = "Moved to a VM thread.";
 
 /// How a thread ended.
 #[derive(Debug, PartialEq)]
@@ -184,6 +211,120 @@ impl ThreadRuntime {
         started
     }
 
+    /// Start a VM thread. From a chat's first reply the chat itself becomes
+    /// the thread, so one request makes one conversation; otherwise it is a
+    /// conversation of its own, as `spawn` makes.
+    pub async fn spawn_vm(self: &Arc<Self>, spec: ThreadSpec) -> Result<Spawned, String> {
+        if self.can_recast(&spec.parent_id).await {
+            self.recast(spec).await.map(|()| Spawned::Recast)
+        } else {
+            self.spawn(spec).await.map(Spawned::Thread)
+        }
+    }
+
+    /// Whether `id` is a chat on its first exchange: one message from the
+    /// user, not a thread itself, and not already becoming one.
+    async fn can_recast(&self, id: &str) -> bool {
+        if self.running.lock().unwrap().contains(id) {
+            return false;
+        }
+        let Ok(file) = vault_writer::find_conversation_file(&self.vault, id).await else { return false };
+        let Some(header) = read_header(&file) else { return false };
+        if header.thread_status.is_some() || header.workspace.is_some() {
+            return false;
+        }
+        matches!(vault_writer::user_message_count(&self.vault, id).await, Ok(1))
+    }
+
+    /// Turn chat `spec.parent_id` into the VM thread: once its turn has
+    /// ended, its header becomes a VM thread's, the brief is added after a
+    /// notice, and the agent's first turn runs in it.
+    async fn recast(self: &Arc<Self>, spec: ThreadSpec) -> Result<(), String> {
+        let snapshot = self.live.snapshot();
+        snapshot.providers.resolve(&spec.model)?;
+        let workspace = spec.workspace.clone().ok_or("only a VM thread can take over its chat")?;
+        let id = spec.parent_id.clone();
+        {
+            let mut running = self.running.lock().unwrap();
+            if running.len() >= MAX_RUNNING {
+                return Err(format!(
+                    "{MAX_RUNNING} threads are already running. Wait for one to finish before \
+                     starting another."
+                ));
+            }
+            running.insert(id.clone());
+        }
+        self.unsettled.fetch_add(1, Ordering::SeqCst);
+        let runtime = self.clone();
+        tokio::spawn(async move {
+            // The chat's reply, which asked for this, is saved first.
+            let waited = tokio::time::Instant::now();
+            while runtime.sessions.is_streaming(&id) && waited.elapsed() < TIMEOUT {
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            }
+            // Let the app take in the reply before the conversation changes.
+            tokio::time::sleep(RECAST_SETTLE).await;
+            if let Err(e) = runtime.take_over(&id, spec, &workspace).await {
+                tracing::warn!("chat {id} couldn't become a VM thread: {e}");
+                let _ = vault_writer::set_thread_status(&runtime.vault, &id, "failed").await;
+                let _ = vault_writer::append_notice(&runtime.vault, &id, "log", &e, false).await;
+                runtime.running.lock().unwrap().remove(&id);
+            }
+            runtime.unsettled.fetch_sub(1, Ordering::SeqCst);
+        });
+        Ok(())
+    }
+
+    async fn take_over(
+        self: &Arc<Self>,
+        id: &str,
+        spec: ThreadSpec,
+        workspace: &crate::workspace::WorkspaceHeader,
+    ) -> Result<(), String> {
+        let snapshot = self.live.snapshot();
+        let file = vault_writer::find_conversation_file(&self.vault, id).await.map_err(|e| e.to_string())?;
+        let requested = spec.effort.clone().or_else(|| read_header(&file).and_then(|h| h.effort));
+        let effort = self
+            .model_cache
+            .effort_for_or_discover(&spec.model, requested.as_deref(), &snapshot.config)
+            .await;
+        let message_id = new_message_id();
+        let brief = spec.brief.trim().to_string();
+        vault_writer::recast_into_vm_thread(
+            &self.vault,
+            id,
+            vault_writer::Recast {
+                model: &spec.model,
+                host: &self.host,
+                private: spec.private,
+                workspace,
+                effort: effort.as_deref(),
+                notice: RECAST_NOTICE,
+                message_id: &message_id,
+                brief: &brief,
+            },
+        )
+        .await
+        .map_err(|e| format!("Couldn't make this chat a VM thread: {e}"))?;
+        if let Err(e) = vault_writer::update_title(&self.vault, id, &spec.title).await {
+            tracing::warn!("chat {id}: couldn't retitle it as its VM thread: {e}");
+        }
+        self.launch(
+            id,
+            Launch {
+                message_id,
+                content: brief,
+                model: spec.model,
+                effort,
+                system_prompt: None,
+                runs_locally: false,
+                cloud_trust_only: true,
+                workspace: true,
+            },
+        )
+        .await
+    }
+
     /// `effort` as a spawn tool's argument: `None` when it's left out, or an
     /// error naming `model`'s levels when it isn't one of them.
     pub async fn check_effort(&self, model: &str, effort: Option<&str>) -> Result<Option<String>, String> {
@@ -245,30 +386,51 @@ impl ThreadRuntime {
         .map_err(|e| format!("Couldn't create the thread's conversation: {e}"))?;
         let path = conversation_path(&file);
 
+        self.launch(
+            id,
+            Launch {
+                message_id,
+                content,
+                model: spec.model.clone(),
+                effort,
+                system_prompt: Some(system_prompt(&self.vault, &snapshot.tools.skills, &path, &parent_link)),
+                runs_locally,
+                cloud_trust_only: spec.cloud_trust_only,
+                workspace: spec.workspace.is_some(),
+            },
+        )
+        .await?;
+        Ok(Started { id: id.to_string(), path })
+    }
+
+    /// Start a thread's first turn in conversation `id`, which already holds
+    /// its first message, and watch it to its end in the background.
+    async fn launch(self: &Arc<Self>, id: &str, l: Launch) -> Result<(), String> {
+        let snapshot = self.live.snapshot();
         let params = StartParams {
             session_id: format!("thread-{id}"),
             conversation_id: id.to_string(),
             assistant_message_id: Some(new_message_id()),
-            model: spec.model.clone(),
-            effort,
+            model: l.model.clone(),
+            effort: l.effort,
             messages: vec![WireMessage {
-                id: Some(message_id),
+                id: Some(l.message_id),
                 role: "user".into(),
-                content: content.clone(),
+                content: l.content.clone(),
                 attachments: Vec::new(),
                 sent_at: Some(chrono::Local::now().format("%a, %b %-d, %Y, %-I:%M %p").to_string()),
             }],
-            system_prompt: Some(system_prompt(&self.vault, &snapshot.tools.skills, &path, &parent_link)),
+            system_prompt: l.system_prompt,
             // The title is the one the model gave; don't replace it.
             is_first_message: false,
-            user_message_content: content,
+            user_message_content: l.content,
             invoke_skill: None,
             skip_persist: false,
             retry_connect: false,
-            execution_policy: ExecutionPolicy::thread(&snapshot.config.task_execution, runs_locally),
+            execution_policy: ExecutionPolicy::thread(&snapshot.config.task_execution, l.runs_locally),
             // A thread cannot start threads.
             threads: None,
-            cloud_trust_only: spec.cloud_trust_only,
+            cloud_trust_only: l.cloud_trust_only,
         };
         let self_base_url = self.self_base_url.read().ok().and_then(|u| u.clone());
         let session = match streaming::start_session(
@@ -290,10 +452,7 @@ impl ThreadRuntime {
 
         let child = Child { id: id.to_string() };
         // A workspace's turn ends itself at its own limit.
-        let timeout = match spec.workspace {
-            Some(_) => self.timeout.max(crate::workspace::THREAD_TIMEOUT),
-            None => self.timeout,
-        };
+        let timeout = if l.workspace { self.timeout.max(crate::workspace::THREAD_TIMEOUT) } else { self.timeout };
         self.unsettled.fetch_add(1, Ordering::SeqCst);
         let runtime = self.clone();
         tokio::spawn(async move {
@@ -301,7 +460,7 @@ impl ThreadRuntime {
             runtime.finish(&child, outcome).await;
             runtime.unsettled.fetch_sub(1, Ordering::SeqCst);
         });
-        Ok(Started { id: id.to_string(), path })
+        Ok(())
     }
 
     /// Wait for the thread's turn to end, stopping it at the timeout.

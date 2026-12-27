@@ -740,9 +740,9 @@ pub async fn execute_tool(registry: &Arc<ToolRegistry>, ctx: &ToolContext, input
         .as_deref()
         .and_then(|c| c.strip_prefix("conversations/"))
         .ok_or("spawn_vm_thread needs a conversation to start from.")?;
-    let started = caller
+    let spawned = caller
         .runtime
-        .spawn(crate::threads::ThreadSpec {
+        .spawn_vm(crate::threads::ThreadSpec {
             parent_id: parent_id.to_string(),
             title,
             brief,
@@ -753,11 +753,19 @@ pub async fn execute_tool(registry: &Arc<ToolRegistry>, ctx: &ToolContext, input
             effort,
         })
         .await?;
-    Ok(format!(
-        "Started VM thread [[{}]] on {model}. It runs in the background, and its result and \
-         files stay in the thread. Give the user the link.",
-        started.path
-    ))
+    Ok(match spawned {
+        crate::threads::Spawned::Thread(started) => format!(
+            "Started VM thread [[{}]] on {model}. It runs in the background, and its result and \
+             files stay in the thread. Give the user the link.",
+            started.path
+        ),
+        crate::threads::Spawned::Recast => format!(
+            "This conversation becomes the VM thread when your reply ends: the agent ({model}) \
+             starts here from your brief, which the user will see below your reply. Finish with \
+             one or two short lines on what the agent will do; don't repeat the brief, and give \
+             no link."
+        ),
+    })
 }
 
 /// Stop the VM of a workspace thread that was interrupted.

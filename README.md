@@ -120,7 +120,12 @@ puts its results. It can't reach your home folder, the rest of your vault,
 your checkouts, or your credentials, and any symbolic link it leaves in its
 results is deleted after each turn. It gets the brief and your memory note.
 Given a GitHub repository, the agent clones it, works on a branch and opens a
-draft pull request. Its result and links stay in the thread.
+draft pull request. Its result and links stay in the thread. When a chat's
+first reply starts a VM thread, as for "build me…" as an opening line, the
+chat itself becomes the VM thread instead of leaving two conversations: after
+your message and the model's reply comes "Moved to a VM thread", the brief the
+model wrote, and the agent's work. From a local model it stays a separate
+thread, so nothing of that chat goes to the agent.
 
 What a VM thread leaves in `outputs/<thread>/` appears in your list as an
 **output**, under All and the Outputs filter. A web page opens in place, in a

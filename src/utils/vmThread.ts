@@ -8,6 +8,18 @@ export function isVmThread(conversation: Pick<Conversation, 'workspace'> | null 
   return !!conversation?.workspace;
 }
 
+/** The line alloy-server/src/threads.rs (RECAST_NOTICE) adds where a chat
+ * became the VM thread its first reply started; the brief follows it. */
+export const RECAST_NOTICE = 'Moved to a VM thread.';
+
+/** Which message is a VM thread's brief: its first, or, in a chat that
+ * became one, the one after the move. -1 when it isn't a VM thread. */
+export function briefIndex(conversation: Pick<Conversation, 'workspace' | 'messages'> | null | undefined): number {
+  if (!conversation || !isVmThread(conversation)) return -1;
+  const moved = conversation.messages.findIndex(m => m.role === 'log' && m.content === RECAST_NOTICE);
+  return moved >= 0 ? moved + 1 : 0;
+}
+
 /** The link back to the parent that alloy-server/src/threads.rs ends a brief with. */
 const PARENT_FOOTER = /\n*---\nStarted as a thread from \[\[[^\]\n]+\]\]\.\s*$/;
 
