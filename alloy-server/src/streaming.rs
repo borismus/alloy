@@ -521,7 +521,8 @@ async fn run_stream(
     } else {
         Vec::new()
     };
-    let system_prompt = apply_tools_section(system_prompt, &seen_tools);
+    let repos = vm_thread_repos(&tools.config, &seen_tools).await;
+    let system_prompt = apply_tools_section(system_prompt, &seen_tools, &repos);
     // Strip the leading `/skill_name` token from the user message before it
     // reaches the provider — otherwise the Claude Code CLI treats it as one of
     // its own slash commands ("Unknown command: /skill_name"). The skill is
@@ -927,9 +928,31 @@ fn apply_private_dirs_hint(
 /// or a game started a VM thread 2 times in 6 (it wrote the page into the
 /// chat or the vault instead); with it, 6 in 6, and no tool for a question
 /// that needs none.
+/// How many of the GitHub App's repositories the tools section names.
+const REPOS_NAMED: usize = 20;
+
+/// The repositories a VM thread started this turn could work in, when the
+/// turn can start one and a GitHub App is set up. GitHub is asked at most every
+/// few minutes, and not waited on for long: a slow answer only leaves them out.
+async fn vm_thread_repos(config: &crate::config::Config, tools: &[crate::types::ToolDefinition]) -> Vec<String> {
+    if !tools.iter().any(|t| t.name == crate::workspace::TOOL) {
+        return Vec::new();
+    }
+    let Some(app) = config.workspaces.as_ref().and_then(|w| w.github_app.as_ref()) else { return Vec::new() };
+    match tokio::time::timeout(Duration::from_secs(5), crate::workspace::github::reachable_repos(app)).await {
+        Ok(Ok(repos)) => repos,
+        Ok(Err(e)) => {
+            tracing::warn!("couldn't list the GitHub App's repositories: {e}");
+            Vec::new()
+        }
+        Err(_) => Vec::new(),
+    }
+}
+
 fn apply_tools_section(
     system: Option<String>,
     tools: &[crate::types::ToolDefinition],
+    repos: &[String],
 ) -> Option<String> {
     if tools.is_empty() {
         return system;
@@ -947,6 +970,16 @@ fn apply_tools_section(
              tested or checked, start a VM thread rather than writing the whole thing into \
              the chat.",
         );
+        if !repos.is_empty() {
+            let named = repos.iter().take(REPOS_NAMED).map(|r| format!("`{r}`")).collect::<Vec<_>>().join(", ");
+            let more = match repos.len().saturating_sub(REPOS_NAMED) {
+                0 => String::new(),
+                n => format!(", and {n} more"),
+            };
+            section.push_str(&format!(
+                " GitHub repositories it can work in, for its `repo`, most recently pushed first: {named}{more}."
+            ));
+        }
     }
     Some(match system {
         Some(s) if !s.trim().is_empty() => format!("{s}\n\n{section}"),
@@ -2088,15 +2121,22 @@ echo '{"type":"result","is_error":false,"result":"Logged back in"}'
     fn the_tools_section_says_what_the_turns_tools_can_do() {
         let def = |name: &str| crate::types::builtin_tools().into_iter().find(|t| t.name == name).unwrap();
         // No tools, no section.
-        assert_eq!(apply_tools_section(Some("base".into()), &[]).as_deref(), Some("base"));
+        assert_eq!(apply_tools_section(Some("base".into()), &[], &[]).as_deref(), Some("base"));
         // Tools: the section follows the prompt.
-        let plain = apply_tools_section(Some("base".into()), &[def("read_file")]).unwrap();
+        let plain = apply_tools_section(Some("base".into()), &[def("read_file")], &[]).unwrap();
         assert!(plain.starts_with("base\n\n# Tools\n\n"), "{plain}");
         assert!(plain.contains("only through Alloy's tools"), "{plain}");
         // Only a turn that can start a VM thread hears of one.
         assert!(!plain.contains("spawn_vm_thread"), "{plain}");
-        let vm = apply_tools_section(None, &[def("read_file"), def(crate::workspace::TOOL)]).unwrap();
+        let vm = apply_tools_section(None, &[def("read_file"), def(crate::workspace::TOOL)], &[]).unwrap();
         assert!(vm.starts_with("# Tools") && vm.contains("`spawn_vm_thread` starts an agent"), "{vm}");
+        assert!(!vm.contains("repositories it can work in"), "{vm}");
+        // The App's repositories are named, so a chat needn't search for them.
+        let repos: Vec<String> = (0..23).map(|i| format!("me/r{i}")).collect();
+        let named = apply_tools_section(None, &[def(crate::workspace::TOOL)], &repos[..2]).unwrap();
+        assert!(named.ends_with("most recently pushed first: `me/r0`, `me/r1`."), "{named}");
+        let capped = apply_tools_section(None, &[def(crate::workspace::TOOL)], &repos).unwrap();
+        assert!(capped.contains("`me/r19`, and 3 more.") && !capped.contains("me/r20"), "{capped}");
     }
 
     #[test]

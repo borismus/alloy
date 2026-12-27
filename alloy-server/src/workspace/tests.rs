@@ -1015,6 +1015,9 @@ async fn escape_the_github_token_cannot_touch_the_default_branch_or_other_repos(
         private_key_path: std::env::var("ALLOY_TEST_GITHUB_APP_KEY").expect("ALLOY_TEST_GITHUB_APP_KEY"),
     };
     let repo = std::env::var("ALLOY_TEST_GITHUB_REPO").expect("ALLOY_TEST_GITHUB_REPO");
+    // A chat is told which repositories the App can work in; this is one.
+    let reachable = github::reachable_repos(&app).await.unwrap();
+    assert!(reachable.contains(&repo), "{reachable:?}");
     let token = github::repo_token(&app, &repo).await.unwrap();
     let sandbox = sandbox::apple_container();
     let dir = tempfile::tempdir().unwrap();

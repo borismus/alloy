@@ -85,6 +85,57 @@ pub async fn repo_token(app: &GithubAppConfig, repo: &str) -> Result<String, Str
     Ok(token)
 }
 
+/// How long the App's repositories are remembered: chats ask on every turn.
+const REPOS_FRESH: std::time::Duration = std::time::Duration::from_secs(15 * 60);
+
+/// The repositories the App is installed on (`owner/name`), most recently
+/// pushed first: the ones a VM thread can work in. Remembered for a while, so
+/// a chat's turn rarely waits on GitHub.
+pub async fn reachable_repos(app: &GithubAppConfig) -> Result<Vec<String>, String> {
+    use std::sync::{Mutex, OnceLock};
+    type Cached = Option<(u64, std::time::Instant, Vec<String>)>;
+    static CACHE: OnceLock<Mutex<Cached>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(None));
+    if let Some((id, at, repos)) = cache.lock().unwrap().as_ref() {
+        if *id == app.app_id && at.elapsed() < REPOS_FRESH {
+            return Ok(repos.clone());
+        }
+    }
+    let jwt = app_jwt(app.app_id, &crate::workspace::expand_home(&app.private_key_path))?;
+    let client = reqwest::Client::new();
+    let request = |method: reqwest::Method, url: String, bearer: &str| {
+        client
+            .request(method, url)
+            .bearer_auth(bearer)
+            .header("Accept", "application/vnd.github+json")
+            .header("User-Agent", "Alloy")
+    };
+    let send = |r: reqwest::RequestBuilder| async move { checked(r.send().await.map_err(|e| format!("couldn't reach GitHub: {e}"))?).await };
+    let installations = send(request(reqwest::Method::GET, format!("{API}/app/installations"), &jwt)).await?;
+    let mut found = Vec::new();
+    for installation in installations.as_array().map(Vec::as_slice).unwrap_or_default() {
+        let Some(id) = installation["id"].as_u64() else { continue };
+        let token = send(request(reqwest::Method::POST, format!("{API}/app/installations/{id}/access_tokens"), &jwt)).await?;
+        let token = token["token"].as_str().ok_or("GitHub returned no token")?.to_string();
+        let listed = send(request(reqwest::Method::GET, format!("{API}/installation/repositories?per_page=100"), &token)).await?;
+        found.extend(listed["repositories"].as_array().cloned().unwrap_or_default());
+    }
+    let repos = repo_names(&found);
+    *cache.lock().unwrap() = Some((app.app_id, std::time::Instant::now(), repos.clone()));
+    Ok(repos)
+}
+
+/// `owner/name` of each repository GitHub listed, most recently pushed first.
+fn repo_names(repos: &[Value]) -> Vec<String> {
+    let mut named: Vec<(&str, &str)> = repos
+        .iter()
+        .filter_map(|r| Some((r["full_name"].as_str()?, r["pushed_at"].as_str().unwrap_or(""))))
+        .collect();
+    // ISO 8601 times sort as text.
+    named.sort_by(|a, b| b.1.cmp(a.1).then(a.0.cmp(b.0)));
+    named.into_iter().map(|(name, _)| name.to_string()).collect()
+}
+
 /// The rules a default branch needs before a workspace may push to its
 /// repository, that `rules` (GitHub's active rules for the branch) lacks.
 fn missing_rules(rules: &Value) -> Vec<&'static str> {
@@ -218,6 +269,17 @@ mod tests {
         // Two rulesets: one requiring an approval is enough.
         let two = json!([{ "type": "deletion" }, { "type": "non_fast_forward" }, pr(0), pr(2)]);
         assert!(missing_rules(&two).is_empty());
+    }
+
+    #[test]
+    fn repositories_are_named_most_recently_pushed_first() {
+        let repos = [
+            json!({ "full_name": "me/old", "pushed_at": "2025-01-02T00:00:00Z" }),
+            json!({ "full_name": "me/alloy", "pushed_at": "2026-12-27T04:00:00Z" }),
+            json!({ "full_name": "me/never" }),
+            json!({ "name": "no-full-name" }),
+        ];
+        assert_eq!(repo_names(&repos), ["me/alloy", "me/old", "me/never"]);
     }
 
     #[test]
