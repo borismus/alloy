@@ -635,8 +635,11 @@ fn system_prompt(repo: Option<&str>, memory: Option<&str>) -> String {
          /work/.local/bin. What you install with pip, npm (including -g), cargo, go or uv goes \
          under /work and is still there next turn; anything else is gone when the turn ends. After a few \
          idle days, build output, node_modules and download caches under /work are cleared to save \
-         disk: rebuild or reinstall them when they're missing. Don't download other browsers or large tools \
-         only to double-check your work. Links (symlinks) are deleted from /out. Nobody \
+         disk: rebuild or reinstall them when they're missing. If a project's own Playwright \
+         wants a different Chromium build than the one installed, run `npx playwright install \
+         --only-shell chromium` in the project; it downloads into /work and is kept. WebKit and \
+         Firefox can't run here: say so when a project's tests need them. Don't download other \
+         browsers or large tools only to double-check your work. Links (symlinks) are deleted from /out. Nobody \
          is watching while you work, so don't stop to ask questions: make reasonable \
          assumptions, say what they were, and finish the task. The user may reply later; you \
          will resume this session then.\n\n",

@@ -51,6 +51,10 @@ const IMAGE_NAME: &str = "alloy-workspace";
 const IMAGE: &str = "alloy-workspace:6";
 /// Memory for one VM: enough for a dependency install and a build.
 const MEMORY: &str = "4g";
+/// Where Playwright keeps browsers in a VM: the image's, linked, and any a
+/// project's own Playwright version downloads. Under `.cache`, so the idle
+/// sweep clears the downloads.
+const BROWSERS: &str = "/work/.cache/ms-playwright";
 
 /// Runs workspace VMs.
 #[async_trait]
@@ -188,7 +192,10 @@ impl Sandbox for AppleContainer {
         self.ensure_image().await?;
         // One left by a turn that never reached its stop, such as a crash.
         let _ = self.run(&["delete", "--force", name]).await;
-        let mut args: Vec<String> = ["run", "-d", "--name", name, "-m", MEMORY].map(str::to_string).to_vec();
+        // `--init` puts a real init at PID 1 to reap orphaned processes. With
+        // `sleep` there, every process a build or test left behind stayed a
+        // zombie, and tests that wait for one to be reaped failed.
+        let mut args: Vec<String> = ["run", "-d", "--init", "--name", name, "-m", MEMORY].map(str::to_string).to_vec();
         for (folder, guest) in mounts {
             std::fs::create_dir_all(folder).map_err(|e| format!("couldn't create {}: {e}", folder.display()))?;
             args.push("-v".into());
@@ -196,12 +203,21 @@ impl Sandbox for AppleContainer {
         }
         args.extend([IMAGE, "sleep", "infinity"].map(str::to_string));
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        self.run(&args).await.map(|_| ())
+        self.run(&args).await?;
+        // Playwright looks for browsers in /work, so a project pinned to
+        // another Playwright can download the browser it wants and keep it;
+        // the image's own are linked in, so the usual one needs no download.
+        let link = format!(
+            "mkdir -p {BROWSERS} && for d in /opt/playwright/*; do \
+             [ -e \"{BROWSERS}/${{d##*/}}\" ] || ln -s \"$d\" {BROWSERS}/; done"
+        );
+        self.run(&["exec", name, "sh", "-c", &link]).await.map(|_| ())
     }
 
     fn exec(&self, name: &str, env_files: &[PathBuf], env: &[(&str, &str)], argv: &[String]) -> Command {
         let mut cmd = Command::new(&self.binary);
         cmd.arg("exec").arg("-i");
+        cmd.arg("-e").arg(format!("PLAYWRIGHT_BROWSERS_PATH={BROWSERS}"));
         for file in env_files {
             cmd.arg("--env-file").arg(file);
         }

@@ -959,6 +959,19 @@ async fn escape_a_workspace_vm_sees_only_its_own_folders_turn_after_turn() {
     .await;
     assert!(ok && shown.contains("BROWSER from the page"), "{shown}");
 
+    // A project pinned to another Playwright downloads the browser it wants
+    // into /work, and it launches.
+    let (ok, pinned) = in_vm(
+        &sandbox,
+        &name,
+        &[],
+        "mkdir -p /work/pinned && cd /work/pinned && npm init -y >/dev/null && \
+         npm install --silent playwright@1.57.0 && npx playwright install --only-shell chromium >/dev/null && \
+         node -e \"require('./node_modules/playwright').chromium.launch().then(b => { console.log('PINNED ' + b.version()); return b.close(); })\"",
+    )
+    .await;
+    assert!(ok && pinned.contains("PINNED 143."), "{pinned}");
+
     // The everyday tools are there, and what the agent installs without root
     // lands in /work, so the next turn still has it.
     let (ok, tools) = in_vm(
@@ -971,6 +984,16 @@ async fn escape_a_workspace_vm_sees_only_its_own_folders_turn_after_turn() {
     )
     .await;
     assert!(ok && tools.contains("Hello, world!") && tools.contains("INSTALLED"), "{tools}");
+
+    // A process left behind is reaped, not kept as a zombie: PID 1 is an init.
+    let (_, zombies) = in_vm(
+        &sandbox,
+        &name,
+        &[],
+        "(sleep 1 &); sleep 3; grep -l '^State:.*Z' /proc/[0-9]*/status 2>/dev/null | wc -l",
+    )
+    .await;
+    assert_eq!(zombies.trim(), "0", "an orphaned process stayed a zombie");
 
     // The next turn is a new VM from the image: the task's folders are
     // there, anything else the last one wrote is gone, and it's as sealed.
