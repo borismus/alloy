@@ -138,6 +138,20 @@ describe('ChatInputForm voice input', () => {
     expect(onSubmit).toHaveBeenCalledWith('partial and the rest', []);
   });
 
+  it.each([
+    ['recording', 500],
+    ['idle', 0],
+  ])('while %s, a text change leaves the composer scrolled to %i', (state, expected) => {
+    dictationMock.state = state;
+    renderForm();
+    const textarea = screen.getByRole('textbox');
+    Object.defineProperty(textarea, 'scrollHeight', { value: 500 });
+
+    act(() => dictationMock.options.onTranscript('a long message'));
+
+    expect(textarea.scrollTop).toBe(expected);
+  });
+
   it('uses the microphone as a stop toggle while manual dictation is active', () => {
     dictationMock.state = 'recording';
     dictationMock.mode = 'manual';

@@ -8,10 +8,14 @@ import { RefObject, useEffect } from 'react';
  * another. Rotating a phone changes the composer's width — and therefore how
  * the text wraps — without changing `value`, which used to leave a tall box
  * from the previous orientation stuck on screen, empty.
+ *
+ * With `followEnd`, also keep the end of the text in view. Browsers do that for
+ * typing, by revealing the caret, but not for text set from code (dictation).
  */
 export function useAutoResizeTextarea(
   ref: RefObject<HTMLTextAreaElement | null>,
-  value: string
+  value: string,
+  followEnd = false
 ): void {
   useEffect(() => {
     const textarea = ref.current;
@@ -20,6 +24,7 @@ export function useAutoResizeTextarea(
     const resize = () => {
       textarea.style.height = 'auto';
       textarea.style.height = `${textarea.scrollHeight}px`;
+      if (followEnd) textarea.scrollTop = textarea.scrollHeight;
     };
 
     resize();
@@ -44,5 +49,5 @@ export function useAutoResizeTextarea(
       window.removeEventListener('orientationchange', remeasure);
       window.visualViewport?.removeEventListener('resize', remeasure);
     };
-  }, [ref, value]);
+  }, [ref, value, followEnd]);
 }

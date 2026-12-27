@@ -67,6 +67,26 @@ describe('useAutoResizeTextarea', () => {
     expect(el.style.height).toBe('48px');
   });
 
+  it('follows the end of the text only while asked to', () => {
+    let scrollHeight = 300;
+    const el = textareaWithScrollHeight(() => scrollHeight);
+    const { rerender } = renderHook(
+      ({ value, followEnd }) => useAutoResizeTextarea({ current: el }, value, followEnd),
+      { initialProps: { value: 'one', followEnd: true } },
+    );
+    expect(el.scrollTop).toBe(300);
+
+    scrollHeight = 400;
+    rerender({ value: 'one two', followEnd: true });
+    expect(el.scrollTop).toBe(400);
+
+    // Editing by hand: the reader's scroll position is theirs.
+    el.scrollTop = 10;
+    scrollHeight = 500;
+    rerender({ value: 'one two three', followEnd: false });
+    expect(el.scrollTop).toBe(10);
+  });
+
   it('stops measuring after unmount', () => {
     let scrollHeight = 100;
     const el = textareaWithScrollHeight(() => scrollHeight);

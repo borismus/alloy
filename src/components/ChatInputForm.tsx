@@ -145,8 +145,6 @@ export const ChatInputForm = React.memo(forwardRef<ChatInputFormHandle, ChatInpu
     prependText: (text: string) => setInput(prev => (prev.trim() ? `${text}\n\n${prev}` : text)),
   }));
 
-  useAutoResizeTextarea(textareaRef, input);
-
   const handlePaste = async (e: React.ClipboardEvent) => {
     const items = e.clipboardData?.items;
     if (!items) return;
@@ -221,9 +219,17 @@ export const ChatInputForm = React.memo(forwardRef<ChatInputFormHandle, ChatInpu
     sendOnFinishRef.current = false;
     if (!send) {
       // Stopped with the mic: the transcript stays for editing. The textarea
-      // re-enables once dictation goes idle, so focus on the next frame.
+      // re-enables once dictation goes idle, so focus on the next frame, with
+      // the caret after the newest words: focusing scrolls to wherever the
+      // caret is, and stopping leaves it at the start.
       preDictationTextRef.current = '';
-      requestAnimationFrame(() => textareaRef.current?.focus());
+      requestAnimationFrame(() => {
+        const textarea = textareaRef.current;
+        if (!textarea) return;
+        const end = textarea.value.length;
+        textarea.setSelectionRange(end, end);
+        textarea.focus();
+      });
       return;
     }
     if (doSubmit(fullText)) {
@@ -244,6 +250,9 @@ export const ChatInputForm = React.memo(forwardRef<ChatInputFormHandle, ChatInpu
     onTranscript: handleTranscript,
     onEndpoint: handleDictationEndpoint,
   });
+  const isDictating = dictationState !== 'idle';
+
+  useAutoResizeTextarea(textareaRef, input, isDictating);
 
   const startVoiceInput = useCallback((mode: DictationMode) => {
     preDictationTextRef.current = input;
@@ -341,7 +350,6 @@ export const ChatInputForm = React.memo(forwardRef<ChatInputFormHandle, ChatInpu
     handleKeyDown(e);
   };
 
-  const isDictating = dictationState !== 'idle';
   const voiceLabel = dictationMode === 'push-to-talk'
     ? 'Release Space to send voice input'
     : isDictating
