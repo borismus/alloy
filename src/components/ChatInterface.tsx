@@ -19,7 +19,7 @@ import { MarkdownContent } from './MarkdownContent';
 import { ChatInputForm, ChatInputFormHandle } from './ChatInputForm';
 import { QueuedMessagesList } from './QueuedMessagesList';
 import { Button, CopyButton } from './ui';
-import { agentModels, briefText, isVmThread } from '../utils/vmThread';
+import { agentModels, briefIndex, briefText, isVmThread } from '../utils/vmThread';
 import './ChatInterface.css';
 
 interface UserMessageProps {
@@ -356,6 +356,7 @@ export const ChatInterface = forwardRef<ChatInterfaceHandle, ChatInterfaceProps>
 
     const __memoStart = performance.now();
     const __msgCount = conversation.messages.length;
+    const briefAt = briefIndex(conversation);
     const result = conversation.messages.map((message, index) => {
       // Skip rendering the last assistant message if we still have streaming content
       const isLastMessage = index === conversation.messages.length - 1;
@@ -371,7 +372,7 @@ export const ChatInterface = forwardRef<ChatInterfaceHandle, ChatInterfaceProps>
         return <CompactedMessage key={`${conversation.id}-${index}`} message={message} />;
       }
 
-      if (message.role === 'user' && index === 0 && isVmThread(conversation)) {
+      if (message.role === 'user' && index === briefAt) {
         return (
           <div key={`${conversation.id}-${index}`} data-message-id={message.id}>
             <TaskBrief

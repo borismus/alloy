@@ -35,9 +35,6 @@ struct Conversation {
     thread_status: Option<String>,
     #[serde(rename = "threadHost", default, skip_serializing_if = "Option::is_none")]
     thread_host: Option<String>,
-    /// Set once a finished thread's outcome is in its parent.
-    #[serde(rename = "threadReported", default, skip_serializing_if = "Option::is_none")]
-    thread_reported: Option<bool>,
     /// A workspace thread's VM settings (see `crate::workspace`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     workspace: Option<Value>,
@@ -429,7 +426,6 @@ pub async fn create_thread_conversation(vault: &Vault, t: NewThread<'_>) -> anyh
         parent_id: Some(t.parent_id.to_string()),
         thread_status: Some("running".into()),
         thread_host: Some(t.host.to_string()),
-        thread_reported: None,
         workspace: t.workspace.map(serde_yaml::to_value).transpose()?,
         effort: t.effort.map(str::to_string),
         messages: vec![Value::Mapping(message)],
@@ -440,6 +436,59 @@ pub async fn create_thread_conversation(vault: &Vault, t: NewThread<'_>) -> anyh
         .join(generate_filename(t.id, Some(t.title)));
     write_atomic(&path, &serde_yaml::to_string(&conversation)?).await?;
     Ok(path)
+}
+
+/// How many of a conversation's messages are the user's.
+pub async fn user_message_count(vault: &Vault, conversation_id: &str) -> anyhow::Result<usize> {
+    let path = find_conversation_file(vault, conversation_id).await?;
+    let conversation: Conversation = serde_yaml::from_str(&fs::read_to_string(&path).await?)?;
+    Ok(conversation.messages.iter().filter(|m| m.get("role").and_then(Value::as_str) == Some("user")).count())
+}
+
+/// A chat turning into the VM thread its first reply started.
+pub struct Recast<'a> {
+    pub model: &'a str,
+    pub host: &'a str,
+    pub private: bool,
+    pub workspace: &'a crate::workspace::WorkspaceHeader,
+    pub effort: Option<&'a str>,
+    /// Shown, never sent to a model: says what happened.
+    pub notice: &'a str,
+    /// The brief, the agent's first message.
+    pub message_id: &'a str,
+    pub brief: &'a str,
+}
+
+/// Make a chat the VM thread its first reply asked for: it runs as a VM
+/// thread from here on, with the brief after what was said so far.
+pub async fn recast_into_vm_thread(vault: &Vault, conversation_id: &str, r: Recast<'_>) -> anyhow::Result<()> {
+    let _lock = lock_conversation(vault, conversation_id).await;
+    let path = find_conversation_file(vault, conversation_id).await?;
+    let mut conversation: Conversation = serde_yaml::from_str(&fs::read_to_string(&path).await?)?;
+    let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let message = |id: String, role: &str, content: &str| {
+        let mut m = serde_yaml::Mapping::new();
+        m.insert("id".into(), id.into());
+        m.insert("role".into(), role.into());
+        m.insert("timestamp".into(), now.clone().into());
+        m.insert("content".into(), content.into());
+        Value::Mapping(m)
+    };
+    conversation.messages.push(message(crate::threads::new_message_id(), "log", r.notice));
+    conversation.messages.push(message(r.message_id.to_string(), "user", r.brief));
+    conversation.model = r.model.to_string();
+    conversation.thread_status = Some("running".into());
+    conversation.thread_host = Some(r.host.to_string());
+    conversation.workspace = Some(serde_yaml::to_value(r.workspace)?);
+    if let Some(effort) = r.effort {
+        conversation.effort = Some(effort.to_string());
+    }
+    if r.private {
+        conversation.private = Some(true);
+    }
+    conversation.updated = now;
+    write_atomic(&path, &serde_yaml::to_string(&conversation)?).await?;
+    Ok(())
 }
 
 /// Record a thread's status: `running`, `done` or `failed`.
@@ -479,49 +528,6 @@ pub async fn append_notice(
     }
     write_atomic(&path, &serde_yaml::to_string(&conversation)?).await?;
     Ok(())
-}
-
-/// Record that a finished thread's outcome is in its parent.
-pub async fn mark_thread_reported(vault: &Vault, conversation_id: &str) -> anyhow::Result<()> {
-    let _lock = lock_conversation(vault, conversation_id).await;
-    let path = find_conversation_file(vault, conversation_id).await?;
-    let mut conversation: Conversation = serde_yaml::from_str(&fs::read_to_string(&path).await?)?;
-    conversation.thread_reported = Some(true);
-    write_atomic(&path, &serde_yaml::to_string(&conversation)?).await?;
-    Ok(())
-}
-
-/// Whether `parent_id` already holds the outcome notice for thread `thread_id`
-/// (see `crate::threads`), so a retried report doesn't post it twice.
-pub async fn has_thread_notice(vault: &Vault, parent_id: &str, thread_id: &str) -> anyhow::Result<bool> {
-    let path = find_conversation_file(vault, parent_id).await?;
-    let conversation: Conversation = serde_yaml::from_str(&fs::read_to_string(&path).await?)?;
-    let link = format!("[[conversations/{thread_id}");
-    Ok(conversation.messages.iter().any(|m| {
-        m.get("content").and_then(Value::as_str).is_some_and(|c| {
-            ["**Thread finished:** ", "**Thread failed:** "]
-                .iter()
-                .any(|lead| c.strip_prefix(lead).is_some_and(|rest| rest.starts_with(&link)))
-        })
-    }))
-}
-
-/// A conversation's last message: its role, content and recorded error.
-pub struct LastMessage {
-    pub role: String,
-    pub content: String,
-    pub error: Option<String>,
-}
-
-pub async fn last_message(vault: &Vault, conversation_id: &str) -> anyhow::Result<Option<LastMessage>> {
-    let path = find_conversation_file(vault, conversation_id).await?;
-    let conversation: Conversation = serde_yaml::from_str(&fs::read_to_string(&path).await?)?;
-    let text = |m: &Value, key: &str| m.get(key).and_then(Value::as_str).map(str::to_string);
-    Ok(conversation.messages.last().map(|m| LastMessage {
-        role: text(m, "role").unwrap_or_default(),
-        content: text(m, "content").unwrap_or_default(),
-        error: text(m, "error"),
-    }))
 }
 
 pub(crate) async fn find_conversation_file(vault: &Vault, conversation_id: &str) -> anyhow::Result<PathBuf> {

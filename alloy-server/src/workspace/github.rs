@@ -30,10 +30,17 @@ pub async fn repo_token(app: &GithubAppConfig, repo: &str) -> Result<String, Str
         .await
         .map_err(|e| format!("couldn't reach GitHub: {e}"))?;
     if response.status() == reqwest::StatusCode::NOT_FOUND {
-        return Err(format!(
-            "The GitHub App isn't installed on {repo}. Add the repository to the App's \
-             installation on GitHub (Settings → Applications → Installed GitHub Apps → Configure)."
-        ));
+        // The App's own page lets the user pick the account and repositories.
+        let page = match get(format!("{API}/app")).send().await {
+            Ok(r) if r.status().is_success() => r.json::<Value>().await.ok(),
+            _ => None,
+        }
+        .and_then(|app| app["slug"].as_str().map(|slug| format!("https://github.com/apps/{slug}/installations/new")));
+        let how = match page {
+            Some(page) => format!("Add it at {page}"),
+            None => "Add it in GitHub's settings, under Applications → Installed GitHub Apps → Configure".into(),
+        };
+        return Err(format!("The GitHub App isn't installed on {repo}. {how}, then reply here to try again."));
     }
     let installation: Value = checked(response).await?;
     let id = installation["id"].as_u64().ok_or("GitHub returned no installation id")?;
@@ -68,21 +75,83 @@ pub async fn repo_token(app: &GithubAppConfig, repo: &str) -> Result<String, Str
     let missing = missing_rules(&rules);
     if !missing.is_empty() {
         return Err(format!(
-            "{repo}'s default branch, {branch}, isn't protected, so a workspace won't push there. Add a \
-             ruleset on it (Settings → Rules → Rulesets) with: {}.",
+            "{repo}'s default branch, {branch}, isn't protected enough for a VM thread to work in it. \
+             At https://github.com/{repo}/settings/rules add a branch ruleset on the default branch, \
+             set Active, with: {}. Add Repository admin to its bypass list, so you can still merge \
+             and push yourself; the App isn't an admin and can't bypass it. Then reply here to try again.",
             missing.join(", ")
         ));
     }
     Ok(token)
 }
 
+/// How long the App's repositories are remembered: chats ask on every turn.
+const REPOS_FRESH: std::time::Duration = std::time::Duration::from_secs(15 * 60);
+
+/// The repositories the App is installed on (`owner/name`), most recently
+/// pushed first: the ones a VM thread can work in. Remembered for a while, so
+/// a chat's turn rarely waits on GitHub.
+pub async fn reachable_repos(app: &GithubAppConfig) -> Result<Vec<String>, String> {
+    use std::sync::{Mutex, OnceLock};
+    type Cached = Option<(u64, std::time::Instant, Vec<String>)>;
+    static CACHE: OnceLock<Mutex<Cached>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(None));
+    if let Some((id, at, repos)) = cache.lock().unwrap().as_ref() {
+        if *id == app.app_id && at.elapsed() < REPOS_FRESH {
+            return Ok(repos.clone());
+        }
+    }
+    let jwt = app_jwt(app.app_id, &crate::workspace::expand_home(&app.private_key_path))?;
+    let client = reqwest::Client::new();
+    let request = |method: reqwest::Method, url: String, bearer: &str| {
+        client
+            .request(method, url)
+            .bearer_auth(bearer)
+            .header("Accept", "application/vnd.github+json")
+            .header("User-Agent", "Alloy")
+    };
+    let send = |r: reqwest::RequestBuilder| async move { checked(r.send().await.map_err(|e| format!("couldn't reach GitHub: {e}"))?).await };
+    let installations = send(request(reqwest::Method::GET, format!("{API}/app/installations"), &jwt)).await?;
+    let mut found = Vec::new();
+    for installation in installations.as_array().map(Vec::as_slice).unwrap_or_default() {
+        let Some(id) = installation["id"].as_u64() else { continue };
+        let token = send(request(reqwest::Method::POST, format!("{API}/app/installations/{id}/access_tokens"), &jwt)).await?;
+        let token = token["token"].as_str().ok_or("GitHub returned no token")?.to_string();
+        let listed = send(request(reqwest::Method::GET, format!("{API}/installation/repositories?per_page=100"), &token)).await?;
+        found.extend(listed["repositories"].as_array().cloned().unwrap_or_default());
+    }
+    let repos = repo_names(&found);
+    *cache.lock().unwrap() = Some((app.app_id, std::time::Instant::now(), repos.clone()));
+    Ok(repos)
+}
+
+/// `owner/name` of each repository GitHub listed, most recently pushed first.
+fn repo_names(repos: &[Value]) -> Vec<String> {
+    let mut named: Vec<(&str, &str)> = repos
+        .iter()
+        .filter_map(|r| Some((r["full_name"].as_str()?, r["pushed_at"].as_str().unwrap_or(""))))
+        .collect();
+    // ISO 8601 times sort as text.
+    named.sort_by(|a, b| b.1.cmp(a.1).then(a.0.cmp(b.0)));
+    named.into_iter().map(|(name, _)| name.to_string()).collect()
+}
+
 /// The rules a default branch needs before a workspace may push to its
 /// repository, that `rules` (GitHub's active rules for the branch) lacks.
 fn missing_rules(rules: &Value) -> Vec<&'static str> {
-    let has = |kind: &str| rules.as_array().is_some_and(|r| r.iter().any(|rule| rule["type"] == kind));
+    let rules = rules.as_array().map(Vec::as_slice).unwrap_or_default();
+    let has = |kind: &str| rules.iter().any(|rule| rule["type"] == kind);
+    // A pull request with no approval needed is one the App could merge
+    // itself, so it must ask for at least one. The App can't approve its own.
+    let approvals = rules
+        .iter()
+        .filter(|rule| rule["type"] == "pull_request")
+        .filter_map(|rule| rule["parameters"]["required_approving_review_count"].as_u64())
+        .max()
+        .unwrap_or(0);
     let mut missing = Vec::new();
-    if !has("pull_request") {
-        missing.push("require a pull request before merging, with an approval");
+    if approvals == 0 {
+        missing.push("require a pull request before merging, with at least 1 required approval");
     }
     if !has("non_fast_forward") {
         missing.push("block force pushes");
@@ -188,11 +257,29 @@ mod tests {
 
     #[test]
     fn a_default_branch_must_require_pull_requests_and_block_force_pushes_and_deletion() {
-        let all = json!([{ "type": "deletion" }, { "type": "non_fast_forward" }, { "type": "pull_request" }]);
+        let pr = |approvals: u64| json!({ "type": "pull_request", "parameters": { "required_approving_review_count": approvals } });
+        let all = json!([{ "type": "deletion" }, { "type": "non_fast_forward" }, pr(1)]);
         assert!(missing_rules(&all).is_empty());
         assert_eq!(missing_rules(&json!([])).len(), 3, "an unprotected branch");
-        let no_force_block = json!([{ "type": "deletion" }, { "type": "pull_request" }]);
+        let no_force_block = json!([{ "type": "deletion" }, pr(1)]);
         assert_eq!(missing_rules(&no_force_block), vec!["block force pushes"]);
+        // With no approval required, the App could merge its own pull request.
+        let no_approval = json!([{ "type": "deletion" }, { "type": "non_fast_forward" }, pr(0)]);
+        assert_eq!(missing_rules(&no_approval), vec!["require a pull request before merging, with at least 1 required approval"]);
+        // Two rulesets: one requiring an approval is enough.
+        let two = json!([{ "type": "deletion" }, { "type": "non_fast_forward" }, pr(0), pr(2)]);
+        assert!(missing_rules(&two).is_empty());
+    }
+
+    #[test]
+    fn repositories_are_named_most_recently_pushed_first() {
+        let repos = [
+            json!({ "full_name": "me/old", "pushed_at": "2025-01-02T00:00:00Z" }),
+            json!({ "full_name": "me/alloy", "pushed_at": "2026-12-27T04:00:00Z" }),
+            json!({ "full_name": "me/never" }),
+            json!({ "name": "no-full-name" }),
+        ];
+        assert_eq!(repo_names(&repos), ["me/alloy", "me/old", "me/never"]);
     }
 
     #[test]
