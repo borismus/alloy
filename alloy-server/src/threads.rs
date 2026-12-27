@@ -42,19 +42,15 @@ use crate::{
     streaming::{self, Session, SessionEvent, SessionRegistry, SessionStatus, StartParams},
     tools::{input_string, ToolContext, ToolRegistry},
     vault::Vault,
-    vault_writer::{self, LastMessage, NewThread},
+    vault_writer::{self, NewThread},
 };
 
 /// Threads one server runs at once.
 pub const MAX_RUNNING: usize = 3;
 /// How long a thread may run before it is stopped and marked failed.
 pub const TIMEOUT: Duration = Duration::from_secs(30 * 60);
-/// Characters of a finished thread's reply quoted back in its parent.
-const SUMMARY_CHARS: usize = 300;
 /// How long a stopped thread gets to record what it had before it is marked.
 const STOP_GRACE: Duration = Duration::from_secs(30);
-/// Upper bound on waiting for the parent's own turn to end before posting.
-const PARENT_WAIT: Duration = Duration::from_secs(60 * 60);
 
 /// What a tool result says when a thread waits for the user's approval. The
 /// proposal is recognised on the persisted tool call by this prefix.
@@ -114,7 +110,7 @@ pub struct Started {
 /// How a thread ended.
 #[derive(Debug, PartialEq)]
 enum Outcome {
-    Done(String),
+    Done,
     /// The turn failed and recorded its own error in the thread.
     Errored(String),
     /// The thread was cut short: stopped, timed out or interrupted. Nothing in
@@ -131,8 +127,8 @@ pub struct ThreadRuntime {
     self_base_url: Arc<RwLock<Option<String>>>,
     host: Arc<String>,
     running: Mutex<HashSet<String>>,
-    /// Threads started and not yet fully reported (tests wait on this).
-    unsettled: AtomicUsize,
+    /// Threads started and not yet finished (tests wait on this).
+    pub(crate) unsettled: AtomicUsize,
     timeout: Duration,
 }
 
@@ -292,11 +288,7 @@ impl ThreadRuntime {
             }
         };
 
-        let child = Child {
-            id: id.to_string(),
-            parent_id: spec.parent_id,
-            path: path.clone(),
-        };
+        let child = Child { id: id.to_string() };
         // A workspace's turn ends itself at its own limit.
         let timeout = match spec.workspace {
             Some(_) => self.timeout.max(crate::workspace::THREAD_TIMEOUT),
@@ -325,9 +317,10 @@ impl ThreadRuntime {
         }
     }
 
-    /// Record how a thread ended, free its slot, and tell its parent.
+    /// Record how a thread ended and free its slot. The parent isn't told: the
+    /// thread's status shows in the list, and the user reads it there.
     async fn finish(&self, child: &Child, outcome: Outcome) {
-        let status = if matches!(outcome, Outcome::Done(_)) { "done" } else { "failed" };
+        let status = if outcome == Outcome::Done { "done" } else { "failed" };
         if let Err(e) = vault_writer::set_thread_status(&self.vault, &child.id, status).await {
             tracing::warn!("thread {}: couldn't record status {status}: {e}", child.id);
         }
@@ -337,60 +330,10 @@ impl ThreadRuntime {
             }
         }
         self.running.lock().unwrap().remove(&child.id);
-        self.report(child, &outcome).await;
         tracing::info!("thread {} {status}", child.id);
     }
 
-    /// Post a finished thread's outcome in its parent, once. The thread is
-    /// marked reported after, so if Alloy quits first (the parent may be busy
-    /// for a while) the next start posts it instead.
-    async fn report(&self, child: &Child, outcome: &Outcome) {
-        match vault_writer::has_thread_notice(&self.vault, &child.parent_id, &child.id).await {
-            Ok(false) => {}
-            // Already posted, or the parent is gone: nothing left to do.
-            Ok(true) | Err(_) => {
-                let _ = vault_writer::mark_thread_reported(&self.vault, &child.id).await;
-                return;
-            }
-        }
-        // What the thread saw reaches the parent through the summary, so a
-        // private thread marks its parent too.
-        let private = match vault_writer::find_conversation_file(&self.vault, &child.id).await {
-            Ok(file) => crate::tools::conversation_privacy::is_marked_private(&file),
-            Err(_) => false,
-        };
-        // Wait out the parent's own turn, so the notice lands after its reply
-        // rather than racing the write that saves it.
-        let waited = tokio::time::Instant::now();
-        while self.sessions.is_streaming(&child.parent_id) && waited.elapsed() < PARENT_WAIT {
-            tokio::time::sleep(Duration::from_millis(250)).await;
-        }
-        let notice = notice(&child.path, outcome);
-        match vault_writer::append_notice(&self.vault, &child.parent_id, "assistant", &notice, private).await {
-            Ok(()) => {
-                if let Err(e) = vault_writer::mark_thread_reported(&self.vault, &child.id).await {
-                    tracing::warn!("thread {}: couldn't mark it reported: {e}", child.id);
-                }
-            }
-            Err(e) => {
-                tracing::warn!("thread {}: couldn't post its outcome to {}: {e}", child.id, child.parent_id)
-            }
-        }
-    }
-
-    /// A finished thread's outcome, read back from its conversation.
-    async fn recorded_outcome(&self, id: &str, status: &str) -> Outcome {
-        let last = vault_writer::last_message(&self.vault, id).await.ok().flatten();
-        match (status, last) {
-            ("done", Some(m)) if m.role == "assistant" => Outcome::Done(m.content),
-            (_, Some(m)) if m.role == "log" => Outcome::CutShort(m.content),
-            (_, Some(LastMessage { error: Some(error), .. })) => Outcome::Errored(error),
-            _ => Outcome::Errored("The thread failed.".into()),
-        }
-    }
-
-    /// Mark the threads this host left running as failed, and report finished
-    /// ones whose outcome never reached their parent. Run once at startup,
+    /// Mark the threads this host left running as failed. Run once at startup,
     /// before any thread can start; one that is running is never touched.
     pub async fn recover_interrupted(&self) -> anyhow::Result<usize> {
         let dir = self.vault.resolve("conversations")?;
@@ -405,38 +348,19 @@ impl ThreadRuntime {
                 continue;
             }
             let Some(header) = read_header(&file) else { continue };
-            let (Some(parent_id), Some(status), Some(host)) = (
-                header.parent_id,
-                header.thread_status.as_deref(),
-                header.thread_host.as_deref(),
-            ) else {
+            let (Some("running"), Some(host)) = (header.thread_status.as_deref(), header.thread_host.as_deref()) else {
                 continue;
             };
             if host != self.host.as_str() || self.running.lock().unwrap().contains(&header.id) {
                 continue;
             }
-            let child = Child {
-                id: header.id,
-                parent_id,
-                path: conversation_path(&file),
-            };
-            if status == "running" {
-                tracing::warn!("thread {} was interrupted; marking it failed", child.id);
-                if header.workspace.is_some() {
-                    crate::workspace::stop(&self.live.snapshot().tools.sandbox, &child.id).await;
-                }
-                self.finish(
-                    &child,
-                    Outcome::CutShort("Interrupted: Alloy stopped while this thread was running.".into()),
-                )
-                .await;
-            } else if header.thread_reported != Some(true) {
-                tracing::warn!("thread {} {status} but wasn't reported; reporting it", child.id);
-                let outcome = self.recorded_outcome(&child.id, status).await;
-                self.report(&child, &outcome).await;
-            } else {
-                continue;
+            let child = Child { id: header.id };
+            tracing::warn!("thread {} was interrupted; marking it failed", child.id);
+            if header.workspace.is_some() {
+                crate::workspace::stop(&self.live.snapshot().tools.sandbox, &child.id).await;
             }
+            self.finish(&child, Outcome::CutShort("Interrupted: Alloy stopped while this thread was running.".into()))
+                .await;
             recovered += 1;
         }
         Ok(recovered)
@@ -461,8 +385,6 @@ pub fn spawn_recovery(runtime: Arc<ThreadRuntime>) {
 
 struct Child {
     id: String,
-    parent_id: String,
-    path: String,
 }
 
 /// `conversations/<file stem>` for a conversation file.
@@ -477,9 +399,8 @@ async fn turn_end(session: &Session) -> Outcome {
         let inner = session.inner.lock().unwrap();
         match inner.status {
             SessionStatus::Complete => {
-                let content = inner.final_result.as_ref().map(|r| r.content.clone()).unwrap_or_default();
                 drop(inner);
-                return completed(session, content);
+                return completed(session);
             }
             SessionStatus::Error => {
                 return Outcome::Errored(inner.error_message.clone().unwrap_or_default());
@@ -491,7 +412,7 @@ async fn turn_end(session: &Session) -> Outcome {
     };
     loop {
         match rx.recv().await {
-            Ok(SessionEvent::Complete { content, .. }) => return completed(session, content),
+            Ok(SessionEvent::Complete { .. }) => return completed(session),
             Ok(SessionEvent::Error { message, .. }) => return Outcome::Errored(message),
             Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => continue,
             Err(broadcast::error::RecvError::Closed) => {
@@ -502,33 +423,11 @@ async fn turn_end(session: &Session) -> Outcome {
 }
 
 /// A completed turn is done unless the user stopped it.
-fn completed(session: &Session, content: String) -> Outcome {
+fn completed(session: &Session) -> Outcome {
     if *session.cancel.borrow() {
         Outcome::CutShort("Stopped.".into())
     } else {
-        Outcome::Done(content)
-    }
-}
-
-/// The message posted in a thread's parent.
-fn notice(path: &str, outcome: &Outcome) -> String {
-    match outcome {
-        Outcome::Done(content) => {
-            // A VM thread's files line goes along whole, after the summary.
-            let separator = format!("\n\n{}", crate::workspace::FILES_PREFIX);
-            let (content, files) = match content.trim().rsplit_once(&separator) {
-                Some((body, files)) => (body.trim(), format!("{separator}{files}")),
-                None => (content.trim(), String::new()),
-            };
-            let mut summary: String = content.chars().take(SUMMARY_CHARS).collect();
-            if summary.len() < content.len() {
-                summary = format!("{}…", summary.trim_end());
-            }
-            format!("**Thread finished:** [[{path}]]\n\n{summary}{files}")
-        }
-        Outcome::Errored(reason) | Outcome::CutShort(reason) => {
-            format!("**Thread failed:** [[{path}]]\n\n{reason}")
-        }
+        Outcome::Done
     }
 }
 
@@ -562,7 +461,7 @@ fn system_prompt(
          (`{parent_link}`) to do the task in the first message. Nobody is watching while you \
          work, so don't stop to ask questions: make reasonable assumptions, say what they were, \
          and finish the task. Begin your final reply with one or two sentences summing up the \
-         outcome; they are posted back to the conversation that started you.\n\n"
+         outcome: the user reads it here.\n\n"
     );
     let summaries = skills.summaries();
     if !summaries.is_empty() {
@@ -584,14 +483,10 @@ fn system_prompt(
 #[derive(Deserialize)]
 pub(crate) struct Header {
     id: String,
-    #[serde(rename = "parentId")]
-    parent_id: Option<String>,
     #[serde(rename = "threadStatus")]
     thread_status: Option<String>,
     #[serde(rename = "threadHost")]
     thread_host: Option<String>,
-    #[serde(rename = "threadReported")]
-    thread_reported: Option<bool>,
     pub workspace: Option<crate::workspace::WorkspaceHeader>,
     /// The conversation's chosen effort level.
     pub effort: Option<String>,
@@ -678,7 +573,7 @@ pub async fn execute_tool(
         .conversation_id
         .as_deref()
         .and_then(|c| c.strip_prefix("conversations/"))
-        .ok_or("spawn_thread needs a conversation to report back to.")?;
+        .ok_or("spawn_thread needs a conversation to start from.")?;
     let required = |key: &str| {
         input_string(input, key)
             .map(str::trim)
@@ -730,8 +625,8 @@ pub async fn execute_tool(
         })
         .await?;
     Ok(format!(
-        "Started thread [[{}]] on {model}. It runs in the background; when it ends, a summary and \
-         its link will be posted in this conversation. Give the user the link.",
+        "Started thread [[{}]] on {model}. It runs in the background, and its result stays in the \
+         thread. Give the user the link.",
         started.path
     ))
 }
@@ -1040,7 +935,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_thread_runs_with_alloy_tools_and_reports_back_without_a_turn() {
+    async fn a_thread_runs_with_alloy_tools_and_posts_nothing_back() {
         let h = harness(Script::Read("notes/plan.md"), TIMEOUT);
         let result = h
             .call(&h.ctx("cloud/model", false), json!({ "title": "Check the plan", "brief": "Read notes/plan.md" }))
@@ -1071,19 +966,13 @@ mod tests {
         assert!(!offered.contains(&"spawn_thread".to_string()), "{offered:?}");
         assert!(!offered.contains(&"spawn_subagent".to_string()), "{offered:?}");
 
-        // The parent got a summary and the link as one plain message, with
-        // no model reply after it.
-        let parent = h.messages("parent");
-        assert_eq!(parent.len(), 2);
-        let notice = parent[1]["content"].as_str().unwrap();
-        assert_eq!(parent[1]["role"].as_str(), Some("assistant"));
-        assert!(notice.starts_with("**Thread finished:** [[conversations/"), "{notice}");
-        assert!(notice.contains("read: the plan is tea"), "{notice}");
+        // Nothing was posted in the parent: the result stays in the thread.
+        assert_eq!(h.messages("parent").len(), 1);
         assert!(h.runtime.running.lock().unwrap().is_empty());
     }
 
     #[tokio::test]
-    async fn a_failed_thread_is_marked_and_reported() {
+    async fn a_failed_thread_is_marked_failed() {
         let h = harness(Script::Fail, TIMEOUT);
         let id = started_id(&h.call(&h.ctx("cloud/model", false), json!({ "title": "T", "brief": "B" })).await);
         h.settle().await;
@@ -1091,10 +980,7 @@ mod tests {
         // The turn recorded its own error in the thread.
         let thread = h.messages(&id);
         assert!(thread[1]["error"].as_str().unwrap().contains("upstream exploded"));
-        let parent = h.messages("parent");
-        let notice = parent.last().unwrap()["content"].as_str().unwrap();
-        assert!(notice.starts_with("**Thread failed:**"), "{notice}");
-        assert!(notice.contains("upstream exploded"), "{notice}");
+        assert_eq!(h.messages("parent").len(), 1);
     }
 
     #[tokio::test]
@@ -1112,8 +998,7 @@ mod tests {
         let thread = h.messages(&id);
         assert_eq!(thread.last().unwrap()["role"].as_str(), Some("log"));
         assert_eq!(thread.last().unwrap()["content"].as_str(), Some("Stopped."));
-        let notice = h.messages("parent").last().unwrap()["content"].as_str().unwrap().to_string();
-        assert!(notice.starts_with("**Thread failed:**") && notice.ends_with("Stopped."), "{notice}");
+        assert_eq!(h.messages("parent").len(), 1);
     }
 
     #[tokio::test]
@@ -1126,8 +1011,7 @@ mod tests {
         let last = thread.last().unwrap();
         assert_eq!(last["role"].as_str(), Some("log"));
         assert!(last["content"].as_str().unwrap().starts_with("Timed out after"));
-        let notice = h.messages("parent").last().unwrap()["content"].as_str().unwrap().to_string();
-        assert!(notice.contains("Timed out after"), "{notice}");
+        assert_eq!(h.messages("parent").len(), 1);
     }
 
     #[tokio::test]
@@ -1174,8 +1058,7 @@ mod tests {
         };
         std::fs::write(conversations.join("mine-t.yaml"), thread("mine", "running", HOST)).unwrap();
         std::fs::write(conversations.join("other-t.yaml"), thread("other", "running", "other-host")).unwrap();
-        let reported = thread("old", "done", HOST).replace("messages:", "threadReported: true\nmessages:");
-        std::fs::write(conversations.join("old-t.yaml"), reported).unwrap();
+        std::fs::write(conversations.join("old-t.yaml"), thread("old", "done", HOST)).unwrap();
 
         assert_eq!(h.runtime.recover_interrupted().await.unwrap(), 1);
 
@@ -1184,10 +1067,7 @@ mod tests {
         // Another machine's thread may still be running there.
         assert_eq!(h.conversation("other")["threadStatus"].as_str(), Some("running"));
         assert_eq!(h.conversation("old")["threadStatus"].as_str(), Some("done"));
-        let parent = h.messages("parent");
-        assert_eq!(parent.len(), 2);
-        let notice = parent[1]["content"].as_str().unwrap();
-        assert!(notice.contains("[[conversations/mine-t]]") && notice.contains("Interrupted"), "{notice}");
+        assert_eq!(h.messages("parent").len(), 1, "nothing is posted in the parent");
     }
 
     #[tokio::test]
@@ -1243,9 +1123,10 @@ mod tests {
         h.settle().await;
         let reply = h.messages(&from_local)[1]["content"].as_str().unwrap().to_string();
         assert!(reply.contains("private: true"), "{reply}");
-        // What it read was private, and its summary went to the parent.
+        // What it read was private. Nothing of it goes back to the parent, so
+        // the parent stays as it was.
         assert_eq!(h.conversation(&from_local)["private"].as_bool(), Some(true));
-        assert_eq!(h.conversation("parent")["private"].as_bool(), Some(true));
+        assert_eq!(h.conversation("parent")["private"].as_bool(), None);
     }
 
     /// Asked for "a Claude session", a local model started another local one:
@@ -1296,10 +1177,10 @@ mod tests {
         assert!(brief.contains("[[conversations/parent-planning]]"), "{brief}");
     }
 
-    /// Two threads finishing at once used to each write the parent back with
-    /// only their own notice, so one was lost.
+    /// Two notices appended at once used to each write the conversation back
+    /// with only their own, so one was lost.
     #[tokio::test]
-    async fn threads_finishing_together_both_reach_the_parent() {
+    async fn notices_appended_together_are_all_kept() {
         let h = harness(Script::Answer("done"), TIMEOUT);
         let notices = (0..20).map(|i| {
             let vault = h.runtime.vault.clone();
@@ -1313,47 +1194,5 @@ mod tests {
             notice.await.unwrap();
         }
         assert_eq!(h.messages("parent").len(), 21);
-    }
-
-    /// Alloy quit after a thread finished but before its parent heard: the
-    /// next start posts the outcome, and only once.
-    #[tokio::test]
-    async fn an_outcome_that_never_reached_the_parent_is_posted_after_a_restart() {
-        let h = harness(Script::Answer("unused"), TIMEOUT);
-        let conversations = h.dir.path().join("conversations");
-        std::fs::write(
-            conversations.join("t1-lookup.yaml"),
-            format!(
-                "id: t1\ntitle: Lookup\nmodel: cloud/model\ncreated: x\nupdated: x\nparentId: parent\n\
-                 threadStatus: done\nthreadHost: {HOST}\nmessages:\n- id: m1\n  role: user\n  content: B\n\
-                 - id: m2\n  role: assistant\n  content: The answer is 42.\n"
-            ),
-        )
-        .unwrap();
-
-        assert_eq!(h.runtime.recover_interrupted().await.unwrap(), 1);
-        let parent = h.messages("parent");
-        assert_eq!(parent.len(), 2);
-        let notice = parent[1]["content"].as_str().unwrap();
-        assert!(notice.starts_with("**Thread finished:** [[conversations/t1-lookup]]"), "{notice}");
-        assert!(notice.contains("The answer is 42."), "{notice}");
-        assert_eq!(h.conversation("t1")["threadReported"].as_bool(), Some(true));
-
-        // Posted but not yet marked (Alloy quit in between): not posted again.
-        let file = conversations.join("t1-lookup.yaml");
-        let text = std::fs::read_to_string(&file).unwrap().replace("threadReported: true\n", "");
-        std::fs::write(&file, text).unwrap();
-        assert_eq!(h.runtime.recover_interrupted().await.unwrap(), 1);
-        assert_eq!(h.messages("parent").len(), 2);
-        assert_eq!(h.conversation("t1")["threadReported"].as_bool(), Some(true));
-        assert_eq!(h.runtime.recover_interrupted().await.unwrap(), 0);
-    }
-
-    #[test]
-    fn a_long_reply_is_cut_to_a_short_summary() {
-        let long = "word ".repeat(200);
-        let notice = notice("conversations/x", &Outcome::Done(long));
-        assert!(notice.ends_with('…'));
-        assert!(notice.chars().count() < SUMMARY_CHARS + 60);
     }
 }

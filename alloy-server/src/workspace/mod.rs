@@ -659,8 +659,7 @@ fn system_prompt(repo: Option<&str>, memory: Option<&str>) -> String {
         prompt += &format!("# The user's memory note\n\n{memory}\n\n");
     }
     prompt += "Begin your final reply with one or two sentences summing up the outcome, with any \
-               links (such as the pull request); they are posted back to the conversation that \
-               started you.";
+               links (such as the pull request): the user reads it here.";
     prompt
 }
 
@@ -740,7 +739,7 @@ pub async fn execute_tool(registry: &Arc<ToolRegistry>, ctx: &ToolContext, input
         .conversation_id
         .as_deref()
         .and_then(|c| c.strip_prefix("conversations/"))
-        .ok_or("spawn_vm_thread needs a conversation to report back to.")?;
+        .ok_or("spawn_vm_thread needs a conversation to start from.")?;
     let started = caller
         .runtime
         .spawn(crate::threads::ThreadSpec {
@@ -755,9 +754,8 @@ pub async fn execute_tool(registry: &Arc<ToolRegistry>, ctx: &ToolContext, input
         })
         .await?;
     Ok(format!(
-        "Started VM thread [[{}]] on {model}. It runs in the background; when it ends, a \
-         summary and links to its files will be posted in this conversation. Give the user the \
-         link.",
+        "Started VM thread [[{}]] on {model}. It runs in the background, and its result and \
+         files stay in the thread. Give the user the link.",
         started.path
     ))
 }

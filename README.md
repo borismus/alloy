@@ -93,7 +93,7 @@ best-effort.
 | `web_fetch` | Extract readable Markdown or text from URLs |
 | `web_search` | Search the web through Serper |
 | `use_skill` | Load another skill on-demand |
-| `spawn_thread` | Start a background thread: a new conversation that works on a task and reports back |
+| `spawn_thread` | Start a background thread: a new conversation that works on a task in the background |
 | `spawn_vm_thread` | Start a VM thread: Claude Code with a Linux VM of its own, for work that needs a computer, such as code, a draft pull request, a small web page or a data job |
 
 ### Threads
@@ -102,9 +102,9 @@ In a chat, a model can hand a self-contained task to a **thread** with
 `spawn_thread`. The thread is an ordinary conversation in your list, running
 in the background on the chat's model (or the default, or a favorite). Its
 first message is the brief the model wrote, with a link back to the chat; it
-doesn't see the chat itself. It has every tool except `spawn_thread`. When it
-finishes or fails, a short summary and its link are posted in the chat, which
-doesn't start a reply. Up to three threads run at once, each for at most 30
+doesn't see the chat itself. It has every tool except `spawn_thread`. Its result
+stays in the thread: nothing is posted back in the chat, and the list shows
+whether it's running, done or failed. Up to three threads run at once, each for at most 30
 minutes. Stop in the thread ends it, along with anything its CLI started. A
 thread still running when Alloy quits is marked failed at the next start.
 
@@ -120,7 +120,7 @@ puts its results. It can't reach your home folder, the rest of your vault,
 your checkouts, or your credentials, and any symbolic link it leaves in its
 results is deleted after each turn. It gets the brief and your memory note.
 Given a GitHub repository, the agent clones it, works on a branch and opens a
-draft pull request. The summary and links are posted back in the chat.
+draft pull request. Its result and links stay in the thread.
 
 What a VM thread leaves in `outputs/<thread>/` appears in your list as an
 **output**, under All and the Outputs filter. A web page opens in place, in a

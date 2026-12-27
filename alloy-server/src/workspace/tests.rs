@@ -254,11 +254,11 @@ impl Harness {
         panic!("no conversation {id}");
     }
 
-    /// Wait for the thread to end and its outcome to reach the parent.
+    /// Wait for the thread to end and its slot to be free.
     async fn settle(&self, id: &str) -> serde_yaml::Value {
         for _ in 0..500 {
             let thread = self.conversation(id);
-            if thread["threadStatus"].as_str() != Some("running") && thread.get("threadReported").is_some() {
+            if thread["threadStatus"].as_str() != Some("running") && self.runtime.unsettled.load(std::sync::atomic::Ordering::SeqCst) == 0 {
                 return thread;
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
@@ -408,7 +408,7 @@ async fn the_tool_is_offered_in_a_chat_wherever_a_vm_and_a_claude_token_are() {
 }
 
 #[tokio::test]
-async fn a_workspace_runs_in_its_vm_reports_back_and_resumes_on_reply() {
+async fn a_workspace_runs_in_its_vm_and_resumes_on_reply() {
     let h = harness(true, Agent::Answers, true);
     let id = h.approve(None).await;
     let thread = h.settle(&id).await;
@@ -418,9 +418,9 @@ async fn a_workspace_runs_in_its_vm_reports_back_and_resumes_on_reply() {
     assert_eq!(thread["threadStatus"].as_str(), Some("done"));
     let messages = thread["messages"].as_sequence().unwrap();
     assert_eq!(messages.last().unwrap()["content"].as_str(), Some("Opened the pull request (run 1)."));
+    // Nothing is posted back in the parent.
     let parent = h.conversation("parent");
-    let notice = parent["messages"].as_sequence().unwrap().last().unwrap()["content"].as_str().unwrap().to_string();
-    assert!(notice.starts_with("**Thread finished:**") && notice.contains("Opened the pull request"), "{notice}");
+    assert_eq!(parent["messages"].as_sequence().unwrap().len(), 1);
 
     // It ran in its own VM, sharing only its own folders outside the vault,
     // and the VM was deleted after.
@@ -518,10 +518,6 @@ async fn what_the_agent_puts_in_out_lands_in_the_vault_linked_under_its_reply() 
         "{FILES_PREFIX}[index.html](<vault:{output}/index.html>) · [and 1 more file](<vault:{output}>)"
     );
     assert!(reply.ends_with(&format!("\n\n{line}")), "{reply}");
-    // And the parent's notice carries the same line after the summary.
-    let parent = h.conversation("parent");
-    let notice = parent["messages"].as_sequence().unwrap().last().unwrap()["content"].as_str().unwrap().to_string();
-    assert!(notice.contains("Opened the pull request") && notice.ends_with(&line), "{notice}");
 
     // The link the agent made to the memory note is gone: the VM can't
     // point the vault at anything.
