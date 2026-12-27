@@ -290,6 +290,9 @@ export interface ProviderConfig {
 export interface Config {
   version?: number;
   defaultModel: string;  // Format: "provider/model-id" (e.g., "openrouter/anthropic/claude-opus-4-6")
+  // The effort new work on defaultModel starts at; unset uses the model's own
+  // default. Applies to no other model.
+  defaultEffort?: string;
   // Independently favorited models shown beneath the fixed default in selectors.
   favoriteModels?: string[];
   // User-defined models, additive to the bundled defaults.

@@ -154,11 +154,13 @@ interface ChatInterfaceProps {
   favoriteModels?: string[];  // Format: "provider/model-id"
   /** Toggle a non-default model's favorite state in config.yaml. */
   onToggleFavorite?: (modelKey: string) => void;
-  /** Assign a model as the default without changing favorites. */
-  onSetDefault?: (modelKey: string) => void;
+  /** Assign a model and its effort as the default without changing favorites. */
+  onSetDefault?: (modelKey: string, effort?: string) => void;
   /** Configured default model from config.yaml. Used to seed the picker on
    *  the empty-state welcome screen; ignored if not in availableModels. */
   defaultModel?: string;
+  /** The effort saved with the default model. */
+  defaultEffort?: string;
   sonioxApiKey?: string;
   onNavigateToNote?: (noteFilename: string) => void;
   onNavigateToConversation?: (conversationId: string, messageId?: string) => void;
@@ -219,6 +221,7 @@ export const ChatInterface = forwardRef<ChatInterfaceHandle, ChatInterfaceProps>
   onToggleFavorite,
   onSetDefault,
   defaultModel,
+  defaultEffort,
   sonioxApiKey,
   onNavigateToNote,
   onNavigateToConversation,
@@ -912,6 +915,7 @@ export const ChatInterface = forwardRef<ChatInterfaceHandle, ChatInterfaceProps>
         placeholder={vm ? 'Reply to the agent…' : undefined}
         favoriteModels={favoriteModels}
         defaultModel={defaultModel}
+        defaultEffort={defaultEffort}
         onToggleFavorite={onToggleFavorite}
         onSetDefault={onSetDefault}
         sonioxApiKey={sonioxApiKey}

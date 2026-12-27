@@ -4,6 +4,7 @@ import { cleanup, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { ModelSelector } from './ModelSelector';
 import { effectiveEffort, effortAfterSwitch, effortLabel, resolveModelChoice, withEffort } from '../utils/effort';
+import { setDefaultPreference, type ModelPreferences } from '../utils/modelPreferences';
 import type { ModelInfo } from '../types';
 
 const NEON: ModelInfo = {
@@ -22,12 +23,15 @@ const GEMMA: ModelInfo = { key: 'mlx/gemma4', name: 'gemma4', provider: 'mlx', l
 const models = [NEON, OPUS, ASTRA, GEMMA];
 
 /** A conversation's picker: its model and effort, changed as the app changes them. */
-function Harness({ model, effort, favorites = models.map(m => m.key), onEffort = vi.fn() }: {
+function Harness({ model, effort, favorites = models.map(m => m.key), onEffort = vi.fn(), saved = {}, onSetDefault }: {
   model: string;
   effort?: string;
   favorites?: string[];
   onEffort?: (effort: string | undefined, key: string) => void;
+  saved?: Partial<ModelPreferences>;
+  onSetDefault?: (key: string, effort?: string) => void;
 }) {
+  const [preferences, setPreferences] = useState<ModelPreferences>({ defaultModel: '', favoriteModels: favorites, ...saved });
   const [state, setState] = useState({ model, effort });
   return (
     <ModelSelector
@@ -38,6 +42,12 @@ function Harness({ model, effort, favorites = models.map(m => m.key), onEffort =
       disabled={false}
       models={models}
       favoriteModels={favorites}
+      defaultModel={preferences.defaultModel}
+      defaultEffort={preferences.defaultEffort}
+      onSetDefault={onSetDefault && ((key, level) => {
+        onSetDefault(key, level);
+        setPreferences(current => setDefaultPreference(current, key, level));
+      })}
     />
   );
 }
@@ -91,11 +101,15 @@ describe('ModelSelector effort', () => {
     render(<Harness model="agy-cli/gemini-4-neon" onEffort={onEffort} />);
     await user.click(trigger());
     const row = screen.getByRole('region', { name: 'Effort' });
-    expect(within(row).getByText('The dot marks Gemini Neon\u2019s default, High.')).toBeTruthy();
+    expect(within(row).getByText('The dot marks its default, High.')).toBeTruthy();
     expect(within(row).getByRole('radio', { name: 'High (default)' }).getAttribute('aria-checked')).toBe('true');
     await user.click(within(row).getByRole('radio', { name: 'Low' }));
     expect(onEffort).toHaveBeenCalledWith('low', 'agy-cli/gemini-4-neon');
-    // Picking closes the picker; the bars show the new level.
+    // The picker stays open, showing the new level on the row and, once
+    // closed, on the button.
+    expect(within(row).getByRole('radio', { name: 'Low' }).getAttribute('aria-checked')).toBe('true');
+    expect(screen.getByRole('option', { name: /Gemini Neon/ }).textContent).toContain('Low');
+    await user.keyboard('{Escape}');
     expect(screen.queryByRole('region', { name: 'Effort' })).toBeNull();
     expect(bars()).toEqual([true, false, false, false]);
   });
@@ -147,6 +161,62 @@ describe('ModelSelector effort', () => {
     expect(screen.getByRole('button', { name: 'Remove Gemini Neon from favorites' })).toBeTruthy();
     await user.click(within(screen.getByRole('region', { name: 'Effort' })).getByRole('radio', { name: 'Medium' }));
     expect(onEffort).toHaveBeenCalledWith('medium', 'agy-cli/gemini-4-neon');
+  });
+
+  it('makes the chosen model and effort the default, then says it is', async () => {
+    const user = userEvent.setup();
+    const onSetDefault = vi.fn();
+    render(<Harness model="claude-cli/opus" saved={{ defaultModel: 'agy-cli/gemini-4-neon', defaultEffort: 'xhigh' }} onSetDefault={onSetDefault} />);
+    await user.click(trigger());
+    // The saved pair shows on the default's row while another model is chosen.
+    expect(screen.getByRole('img', { name: 'Default model, XHigh effort' })).toBeTruthy();
+    expect(screen.getByRole('option', { name: /Gemini Neon/ }).textContent).toContain('XHigh');
+
+    const row = screen.getByRole('region', { name: 'Effort' });
+    await user.click(within(row).getByRole('radio', { name: 'Max' }));
+    await user.click(within(row).getByRole('button', { name: 'Set Claude Opus 5.6 at Max as default' }));
+    expect(onSetDefault).toHaveBeenLastCalledWith('claude-cli/opus', 'max');
+    expect(within(row).getByRole('status').textContent).toBe('Default');
+    expect(within(row).queryByRole('button')).toBeNull();
+    expect(within(row).getByRole('radio', { name: 'Max (default)' })).toBeTruthy();
+    expect(within(row).getByText('The dot marks your default, Max.')).toBeTruthy();
+    expect(screen.getByRole('img', { name: 'Default model, Max effort' })).toBeTruthy();
+
+    // Another level offers it again, and the dot stays on the saved one. Auto clears it.
+    await user.click(within(row).getByRole('radio', { name: 'Auto' }));
+    expect(within(row).getByRole('status').textContent).toBe('');
+    expect(within(row).getByRole('radio', { name: 'Max (default)' })).toBeTruthy();
+    await user.click(within(row).getByRole('button', { name: 'Set Claude Opus 5.6 at Auto as default' }));
+    expect(onSetDefault).toHaveBeenLastCalledWith('claude-cli/opus', undefined);
+    expect(within(row).getByRole('radio', { name: 'Auto (default)' })).toBeTruthy();
+
+    // Focus stayed in the picker, so Escape closes it.
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('region', { name: 'Effort' })).toBeNull();
+  });
+
+  it('takes the chosen effort from the chosen model\'s row, and none from another\'s', async () => {
+    const user = userEvent.setup();
+    const onSetDefault = vi.fn();
+    render(<Harness model="claude-cli/opus" effort="low" saved={{ defaultModel: 'mlx/gemma4' }} onSetDefault={onSetDefault} />);
+    await user.click(trigger());
+    // Changed with the picker open: the row's button must not save the old one.
+    await user.click(screen.getByRole('radio', { name: 'High' }));
+    await user.click(screen.getByRole('button', { name: 'Set Claude Opus 5.6 as default' }));
+    expect(onSetDefault).toHaveBeenLastCalledWith('claude-cli/opus', 'high');
+    await user.click(screen.getByRole('button', { name: 'Set Gemini Neon as default' }));
+    expect(onSetDefault).toHaveBeenLastCalledWith('agy-cli/gemini-4-neon', undefined);
+    // The chat's own choice hasn't moved.
+    expect(trigger().getAttribute('aria-label')).toBe('Model: Claude Opus 5.6, High effort');
+  });
+
+  it('shows a saved effort the model does not take as the model\'s own default', async () => {
+    const user = userEvent.setup();
+    render(<Harness model="agy-cli/gemini-4-neon" saved={{ defaultModel: 'agy-cli/gemini-4-neon', defaultEffort: 'ultra' }} onSetDefault={vi.fn()} />);
+    await user.click(trigger());
+    expect(screen.getByRole('radio', { name: 'High (default)' })).toBeTruthy();
+    expect(screen.getByRole('img', { name: 'Default model, High effort' })).toBeTruthy();
+    expect(screen.getByRole('status').textContent).toBe('Default');
   });
 
   it('shows no effort where the caller has none to set', async () => {

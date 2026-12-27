@@ -33,7 +33,7 @@ import { MemoryWarning } from './components/MemoryWarning';
 import { isTauri } from './services/api';
 import type { ExternalEditor } from './utils/openInEditor';
 import { isSkillFile } from './utils/noteNames';
-import { chooseDefaultModel, providerLabel, type ProviderLocality } from './utils/models';
+import { chooseDefaultChoice, providerLabel, type ProviderLocality } from './utils/models';
 import { ProviderLocalityContext } from './contexts/ProviderLocalityContext';
 import { modelSwitchDisclosure, type DisclosureReason } from './utils/privateContext';
 import { AlloyDialog, Button } from './components/ui';
@@ -884,7 +884,7 @@ function AppContent() {
             });
 
             // Warn loudly when defaultModel can't be honored. Without this the
-            // SPA silently substitutes availableModels[0] in `getDefaultModel`.
+            // SPA silently substitutes availableModels[0] in `getDefaultChoice`.
             if (
               loadedConfig.defaultModel &&
               loadedModels.length > 0 &&
@@ -932,18 +932,14 @@ function AppContent() {
           restoredSelection?.type === 'conversation'
           && !loadedConversations.some(conversation => conversation.id === restoredSelection.id)
         ) {
-          const model = chooseDefaultModel(
-            loadedConfig.defaultModel,
-            loadedConfig.favoriteModels,
-            cachedModels,
-          );
-          if (model) {
+          const choice = chooseDefaultChoice(loadedConfig, cachedModels);
+          if (choice) {
             const now = new Date().toISOString();
             setDraftConversation(previous => previous?.id === restoredSelection.id ? previous : {
               id: restoredSelection.id,
               created: now,
               updated: now,
-              model,
+              ...choice,
               messages: [],
             });
           }
@@ -1032,8 +1028,8 @@ function AppContent() {
     await loadVault(path);
   };
 
-  // Helper to get a default model for new conversations. Only returns a key
-  // that actually exists in availableModels, so the picker always shows a
+  // Helper to get the default model and effort for new conversations. Only
+  // returns a key that actually exists in availableModels, so the picker always shows a
   // selected model rather than falling back to "Select Model".
   // Whether the vault declares any model provider. Deliberately derived from
   // config.yaml rather than from the live catalog: discovery is asynchronous
@@ -1042,16 +1038,12 @@ function AppContent() {
   // replace the whole chat UI with "No Provider Configured".
   const hasProvider = (config?.providers?.length ?? 0) > 0 || availableModels.length > 0;
 
-  const getDefaultModel = (): string | null => chooseDefaultModel(
-    config?.defaultModel,
-    config?.favoriteModels,
-    availableModels,
-  );
+  const getDefaultChoice = () => chooseDefaultChoice(config, availableModels);
 
   /** Opens a new draft conversation; false is for drafts nobody asked for. */
   const startDraftConversation = (focusComposer: boolean) => {
-    const model = getDefaultModel();
-    if (!model) {
+    const choice = getDefaultChoice();
+    if (!choice) {
       showToast('No provider configured. Please add a provider in Settings.', 'error');
       return;
     }
@@ -1065,7 +1057,7 @@ function AppContent() {
       id: `${date}-${time}-${hash}`,
       created: now.toISOString(),
       updated: now.toISOString(),
-      model: model,
+      ...choice,
       messages: [],
     };
     // Store as draft until first message is sent
@@ -1158,10 +1150,7 @@ function AppContent() {
         current,
         next,
         apply,
-        preferences => vaultService.updateModelPreferences(
-          preferences.defaultModel,
-          preferences.favoriteModels,
-        ),
+        preferences => vaultService.updateModelPreferences(preferences),
       );
     } catch (error) {
       console.error('Failed to persist model preferences:', error);
@@ -1172,18 +1161,20 @@ function AppContent() {
   const handleToggleFavorite = useCallback(async (modelKey: string) => {
     const current: ModelPreferences = {
       defaultModel: config?.defaultModel ?? '',
+      defaultEffort: config?.defaultEffort,
       favoriteModels: config?.favoriteModels ?? [],
     };
     await persistModelPreferences(current, toggleFavoritePreference(current, modelKey));
-  }, [config?.defaultModel, config?.favoriteModels, persistModelPreferences]);
+  }, [config?.defaultModel, config?.defaultEffort, config?.favoriteModels, persistModelPreferences]);
 
-  const handleSetDefaultModel = useCallback(async (modelKey: string) => {
+  const handleSetDefaultModel = useCallback(async (modelKey: string, effort?: string) => {
     const current: ModelPreferences = {
       defaultModel: config?.defaultModel ?? '',
+      defaultEffort: config?.defaultEffort,
       favoriteModels: config?.favoriteModels ?? [],
     };
-    await persistModelPreferences(current, setDefaultPreference(current, modelKey));
-  }, [config?.defaultModel, config?.favoriteModels, persistModelPreferences]);
+    await persistModelPreferences(current, setDefaultPreference(current, modelKey, effort));
+  }, [config?.defaultModel, config?.defaultEffort, config?.favoriteModels, persistModelPreferences]);
 
   /// Applies a model switch, having already decided any disclosure is intended.
   const applyModelChange = (modelKey: string) => {
@@ -1383,13 +1374,13 @@ function AppContent() {
     const hash = Math.random().toString(16).slice(2, 6);
     const newId = `${date}-${time}-${hash}`;
     const nowISO = now.toISOString();
-    const defaultModel = getDefaultModel() || task.model;
+    const choice = getDefaultChoice() ?? { model: task.model, effort: task.effort };
 
     const newConversation: Conversation = {
       id: newId,
       created: nowISO,
       updated: nowISO,
-      model: defaultModel,
+      ...choice,
       title: `Re: ${task.title || 'Task'}`,
       messages: [
         {
@@ -1528,6 +1519,7 @@ function AppContent() {
                   onToggleFavorite={handleToggleFavorite}
                   onSetDefault={handleSetDefaultModel}
                   defaultModel={config?.defaultModel}
+                  defaultEffort={config?.defaultEffort}
                   onBack={() => setMobileView('list')}
                   canGoBack={true}
                   onRunComplete={async () => {
@@ -1596,6 +1588,7 @@ function AppContent() {
                 onToggleFavorite={handleToggleFavorite}
                 onSetDefault={handleSetDefaultModel}
                 defaultModel={config?.defaultModel}
+                defaultEffort={config?.defaultEffort}
                 sonioxApiKey={config?.sonioxApiKey}
                 compaction={config?.compaction}
                 onNavigateToNote={handleSelectNote}
@@ -1646,6 +1639,7 @@ function AppContent() {
               onToggleFavorite={handleToggleFavorite}
               onSetDefault={handleSetDefaultModel}
               defaultModel={config?.defaultModel}
+              defaultEffort={config?.defaultEffort}
               onBack={goBack}
               canGoBack={canGoBack}
               onRunComplete={async () => {
@@ -1705,6 +1699,7 @@ function AppContent() {
             onToggleFavorite={handleToggleFavorite}
             onSetDefault={handleSetDefaultModel}
             defaultModel={config?.defaultModel}
+            defaultEffort={config?.defaultEffort}
             sonioxApiKey={config?.sonioxApiKey}
             compaction={config?.compaction}
             onNavigateToNote={handleSelectNote}

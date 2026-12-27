@@ -136,6 +136,7 @@ messages:
 ```yaml
 version: 2
 defaultModel: openrouter/anthropic/claude-sonnet-4-6
+defaultEffort: high             # optional; the effort new work on defaultModel starts at
 
 providers:
   - id: openrouter

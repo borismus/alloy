@@ -31,6 +31,19 @@ describe('model preferences', () => {
     });
   });
 
+  it('sets the effort with the model, and clears the last one without it', () => {
+    const high = setDefaultPreference(initial, 'provider/default', 'high');
+    expect(high).toEqual({ ...initial, defaultEffort: 'high' });
+    expect(setDefaultPreference(high, 'provider/default', 'high')).toBe(high);
+    expect(toggleFavoritePreference(high, 'provider/new').defaultEffort).toBe('high');
+
+    const cleared = setDefaultPreference(high, 'provider/default');
+    expect(cleared).toEqual(initial);
+    // The key is there, so spreading this over the app's config clears it too.
+    expect({ ...high, ...cleared }.defaultEffort).toBeUndefined();
+    expect(setDefaultPreference(high, 'provider/new').defaultEffort).toBeUndefined();
+  });
+
   it('preserves a favorite while it temporarily serves as the default', () => {
     const withFavorite = toggleFavoritePreference(initial, 'provider/new');
     const promoted = setDefaultPreference(withFavorite, 'provider/new');

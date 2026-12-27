@@ -268,6 +268,12 @@ configured default is unset or unavailable after discovery, Alloy falls back
 deterministically to the first reachable favorite in config order, then the
 first model in the live catalog.
 
+`defaultEffort` (optional) is the effort new conversations and scheduled tasks
+start at on `defaultModel`. Pick a level in the model picker, then **Set
+default** beside it to save the two together. Making another model the default
+clears it unless that model's effort is saved with it, and a level the model
+doesn't take is ignored in favor of the model's own default.
+
 - **OpenRouter** — one key for Claude, GPT, Gemini, Grok, Llama, and more (the cloud gateway)
 - **oMLX** — local, on-device models through an OpenAI-compatible endpoint (mark `local: true`; prompts stay on your machine/LAN)
 - **Claude subscription** — use your Claude Pro/Max plan instead of API credits (see below)
@@ -276,7 +282,7 @@ first model in the live catalog.
 
 **Effort.** Where a model has effort levels, the picker's button shows the
 chosen one as filled bars, and the picker's last row lets you change it. A dot
-marks the model's default; Claude Code names none, so its unset level is
+marks the model's default, or yours on your default model; Claude Code names none, so its unset level is
 **Auto** and Alloy sends no effort. Each conversation and scheduled task keeps
 its own level, and switching models keeps it when the new model has it.
 A thread or VM thread starts at the level its model asked for, else at its

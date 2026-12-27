@@ -1,5 +1,7 @@
 export interface ModelPreferences {
   defaultModel: string;
+  /** The default model's effort; unset uses the model's own default. */
+  defaultEffort?: string;
   favoriteModels: string[];
 }
 
@@ -19,13 +21,18 @@ export function toggleFavoritePreference(
   return { ...current, favoriteModels: unique(favoriteModels) };
 }
 
-/** Assign the default without changing any model's independent favorite state. */
+/**
+ * Assign the default model and its effort together, without changing any
+ * model's independent favorite state. No effort clears the saved one, which
+ * belonged to the previous default.
+ */
 export function setDefaultPreference(
   current: ModelPreferences,
   modelKey: string,
+  effort?: string,
 ): ModelPreferences {
-  if (!modelKey || modelKey === current.defaultModel) return current;
-  return { ...current, defaultModel: modelKey };
+  if (!modelKey || (modelKey === current.defaultModel && effort === current.defaultEffort)) return current;
+  return { ...current, defaultModel: modelKey, defaultEffort: effort };
 }
 
 /** Apply immediately, then restore the prior state if persistence fails. */

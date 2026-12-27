@@ -4,6 +4,10 @@ All notable changes to Alloy are documented here. The release workflow
 publishes the section matching each version tag (e.g. `## 0.3.2`) as the body
 of the corresponding GitHub release, so add a section here before bumping.
 
+## Unreleased
+
+- **Your default can include an effort.** Pick a level in the model picker, then Set default beside it, and new conversations and scheduled tasks start with that model at that level. The picker shows both on the default's row and puts the dot on your saved level. It now stays open when you pick a level. Existing conversations and tasks keep their own.
+
 ## 0.6.2
 
 - **Auto effort is easy to tell apart.** The picker button used to show Auto as an empty meter, which looked almost like the lowest level. It now shows a small AUTO chip over the bars, and the bars are a little taller at every level.

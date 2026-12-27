@@ -356,6 +356,17 @@ test('a chosen effort shows on the picker and goes out with the turn', async ({ 
   await picker.click();
   const effort = page.getByRole('region', { name: 'Effort' });
   await effort.getByRole('radio', { name: 'XHigh' }).click();
+  // The picker stays open, so the level can be made the default.
+  await page.route('**/api/config/model-preferences', route => route.fulfill({
+    status: 200, contentType: 'application/json', body: '{}',
+  }));
+  const saveRequest = page.waitForRequest('**/api/config/model-preferences');
+  await effort.getByRole('button', { name: 'Set Gemini Neon at XHigh as default' }).click();
+  expect((await saveRequest).postDataJSON())
+    .toEqual({ defaultModel: 'agy-cli/gemini-4-neon', defaultEffort: 'xhigh', favoriteModels: [] });
+  await expect(effort.getByRole('status')).toHaveText('Default');
+  await expect(effort.getByRole('radio', { name: 'XHigh (default)' })).toBeVisible();
+  await page.keyboard.press('Escape');
   await expect(effort).toHaveCount(0);
   await expect(picker).toHaveAttribute('aria-label', 'Model: Gemini Neon, XHigh effort');
 
@@ -375,6 +386,31 @@ test('a chosen effort shows on the picker and goes out with the turn', async ({ 
   // The stubbed 503 came back (the prompt returns to the composer), so no
   // request outlived the stub and reached the real backend.
   await expect(textarea).toHaveValue('Effort smoke');
+});
+
+test('new conversations start at the saved default effort', async ({ page }) => {
+  const baseConfig = await (await page.request.get('/api/config')).json();
+  // Without the one-request startup, the app reads /api/config, stubbed below.
+  await page.route('**/api/startup', route => route.fulfill({ status: 404, body: 'endpoint not found\n' }));
+  await page.route('**/api/config', route => route.fulfill({
+    status: 200,
+    contentType: 'application/json',
+    body: JSON.stringify({ ...baseConfig, defaultModel: 'agy-cli/gemini-4-neon', defaultEffort: 'low', favoriteModels: [] }),
+  }));
+  await page.route('**/api/models', route => route.fulfill({
+    status: 200,
+    contentType: 'application/json',
+    body: JSON.stringify([{
+      key: 'agy-cli/gemini-4-neon', name: 'Gemini Neon', provider: 'agy-cli',
+      efforts: ['low', 'medium', 'high', 'xhigh'], defaultEffort: 'high',
+    }]),
+  }));
+  await page.evaluate(() => localStorage.removeItem('alloy.selectedItem'));
+  await page.reload();
+  await expect(page.locator('.timeline-item').first()).toBeVisible();
+  await page.getByRole('button', { name: 'New conversation' }).click();
+  await expect(page.locator('.model-selector-container button[aria-label^="Model:"]'))
+    .toHaveAttribute('aria-label', 'Model: Gemini Neon, Low effort');
 });
 
 test('restores the open conversation after the tab session ends', async ({ page }) => {
