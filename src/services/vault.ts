@@ -232,6 +232,10 @@ export class VaultService {
 
   async saveConversation(conversation: Conversation): Promise<void> {
     if (!this.vaultPath) return;
+    // A summary's empty `messages` would replace the whole history on disk.
+    if (conversation.messagesLoaded === false) {
+      throw new Error(`Refusing to save conversation ${conversation.id}: its messages were never read`);
+    }
 
     // Filter out empty or undefined messages (can happen when aborting a streaming response).
     // "Empty" means carries no information at all. A message with attachments,

@@ -103,6 +103,7 @@ export const ChatInputForm = React.memo(forwardRef<ChatInputFormHandle, ChatInpu
     modelAcceptsAttachment(selectedModelInfo, a.mimeType) && pdfTooLarge(selectedModelInfo, a));
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const focusWhenIdleRef = useRef(false);
   const preDictationTextRef = useRef('');
   // Whether the dictation in progress should send once it finishes. The mic
   // button only dictates: stopping it leaves the transcript in the composer to
@@ -220,18 +221,10 @@ export const ChatInputForm = React.memo(forwardRef<ChatInputFormHandle, ChatInpu
     const send = sendOnFinishRef.current;
     sendOnFinishRef.current = false;
     if (!send) {
-      // Stopped with the mic: the transcript stays for editing. The textarea
-      // re-enables once dictation goes idle, so focus on the next frame, with
-      // the caret after the newest words: focusing scrolls to wherever the
-      // caret is, and stopping leaves it at the start.
+      // Stopped with the mic: the transcript stays for editing. Focus once the
+      // textarea is enabled again (below): a disabled one ignores focus.
       preDictationTextRef.current = '';
-      requestAnimationFrame(() => {
-        const textarea = textareaRef.current;
-        if (!textarea) return;
-        const end = textarea.value.length;
-        textarea.setSelectionRange(end, end);
-        textarea.focus();
-      });
+      focusWhenIdleRef.current = true;
       return;
     }
     if (doSubmit(fullText)) {
@@ -255,6 +248,18 @@ export const ChatInputForm = React.memo(forwardRef<ChatInputFormHandle, ChatInpu
   const isDictating = dictationState !== 'idle';
 
   useAutoResizeTextarea(textareaRef, input, isDictating);
+
+  // After a stopped dictation, focus with the caret after the newest words:
+  // focusing scrolls to wherever the caret is, and stopping leaves it at the
+  // start. Runs after the commit that re-enables the textarea.
+  useEffect(() => {
+    const textarea = textareaRef.current;
+    if (isDictating || !focusWhenIdleRef.current || !textarea || textarea.disabled) return;
+    focusWhenIdleRef.current = false;
+    const end = textarea.value.length;
+    textarea.setSelectionRange(end, end);
+    textarea.focus();
+  }, [isDictating, input]);
 
   const startVoiceInput = useCallback((mode: DictationMode) => {
     preDictationTextRef.current = input;

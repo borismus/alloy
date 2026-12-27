@@ -468,6 +468,77 @@ test('mobile can send from a new conversation after iOS-style restoration', asyn
  * counting error bubbles any earlier yields a bogus baseline (the vault is
  * shared across tests and projects, so baselines matter).
  */
+test('a message sent while a resync re-reads the conversation keeps its history', async ({ page }, testInfo) => {
+  // Regression: after the phone's watcher reconnected, a conversation that had
+  // changed on disk was held as a summary (no messages) until re-read. A
+  // message sent in that gap was saved as the only one, wiping the history,
+  // and the conversation was retitled as if new.
+  await page.addInitScript(() => {
+    const Native = window.WebSocket;
+    (window as unknown as { __sockets: WebSocket[] }).__sockets = [];
+    class TrackedWebSocket extends Native {
+      constructor(url: string | URL, protocols?: string | string[]) {
+        super(url, protocols);
+        (window as unknown as { __sockets: WebSocket[] }).__sockets.push(this);
+      }
+    }
+    window.WebSocket = TrackedWebSocket as unknown as typeof WebSocket;
+  });
+  // Fresh per run: projects and repeats share one vault.
+  const hash = Math.random().toString(16).slice(2, 6).padEnd(4, '0');
+  const id = `2024-05-06-1200-${hash}`;
+  const title = `Long chat ${hash}`;
+  // The name the app gives it, so only a wrongly titled save renames it.
+  const path = `/conversations/${id}-long-chat-${hash}.yaml`;
+  const file = (updated: string, replies: string[]) => [
+    `id: ${id}`,
+    `title: ${title}`,
+    'model: deadend/broken-model',
+    'created: 2024-05-06T12:00:00.000Z',
+    `updated: ${updated}`,
+    'messages:',
+    '- id: u1\n  role: user\n  timestamp: 2024-05-06T12:00:00.000Z\n  content: Which recovery app?',
+    ...replies.map((reply, i) =>
+      `- id: a${i}\n  role: assistant\n  timestamp: 2024-05-06T12:01:00.000Z\n  content: ${reply}`),
+    '',
+  ].join('\n');
+  await page.request.post('/api/fs/writeTextFile', {
+    data: { path, content: file('2024-05-06T12:01:00.000Z', ['Bevel or Athlytic.']) },
+  });
+  await page.reload();
+  await page.locator('.timeline-item').filter({ hasText: title }).click();
+  await expect(page.getByText('Bevel or Athlytic.')).toBeVisible();
+
+  // The socket drops while a reply lands on disk, so the reconnect resync sees
+  // the conversation changed. Hold back reading it again, to widen the gap.
+  await page.evaluate(() =>
+    (window as unknown as { __sockets: WebSocket[] }).__sockets.forEach(s => s.close())
+  );
+  await page.request.post('/api/fs/writeTextFile', {
+    data: { path, content: file('2024-05-06T12:05:00.000Z', ['Bevel or Athlytic.', 'Athlytic has a complication.']) },
+  });
+  await page.route('**/api/fs/readTextFile', async route => {
+    if (route.request().postData()?.includes(id)) await new Promise(r => setTimeout(r, 3000));
+    await route.continue();
+  });
+  await page.waitForResponse('**/api/fs/readDirHeaders', { timeout: 15000 });
+
+  await page.locator('.input-row textarea').fill('And audible on runs too');
+  await page.getByRole('button', { name: 'Send message' }).click();
+  await expect(page.locator('.response-summary.status-error').last()).toBeVisible({ timeout: 15000 });
+
+  // Saving names the file after its title; find it by id.
+  const listing = JSON.stringify(await (await page.request.post('/api/fs/readDir', { data: { path: '/conversations' } })).json());
+  const names = listing.match(new RegExp(`${id}[a-z0-9-]*\\.yaml`, 'g')) ?? [];
+  expect(new Set(names).size, listing).toBe(1);
+  const saved = await (await page.request.post('/api/fs/readTextFile', { data: { path: `/conversations/${names[0]}` } })).json();
+  const text = JSON.stringify(saved);
+  expect(text).toContain('Which recovery app?');
+  expect(text).toContain('Athlytic has a complication.');
+  expect(text).toContain('And audible on runs too');
+  expect(text).toContain(`title: ${title}`);
+});
+
 async function openFailureConversation(page: import('@playwright/test').Page) {
   const item = page.locator('.timeline-item').filter({ hasText: 'Model failure reporting' });
   if (await item.count() > 0) await item.click();

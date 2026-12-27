@@ -242,6 +242,21 @@ describe('VaultService', () => {
       expect(fs.writeTextFile).not.toHaveBeenCalled();
     });
 
+    it('refuses a conversation whose messages were never read, and writes nothing', async () => {
+      // A summary's empty messages would replace the whole history on disk.
+      vaultService.setVaultPath('/test/vault');
+      vi.mocked(fs.readDir).mockResolvedValue([]);
+      const summary = createMockConversation({
+        id: 'conv-summary',
+        messagesLoaded: false,
+        messages: [{ role: 'user', content: 'only the newest', timestamp: '2024-01-01T10:00:00Z' }],
+      });
+
+      await expect(vaultService.saveConversation(summary)).rejects.toThrow('never read');
+      expect(fs.writeTextFile).not.toHaveBeenCalled();
+      expect(fs.remove).not.toHaveBeenCalled();
+    });
+
     it('preserves the private marker the backend set', async () => {
       // The marker is what keeps a conversation out of cloud models' reach. The
       // frontend rewrites the whole file on every save, so dropping an unknown
