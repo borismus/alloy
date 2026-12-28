@@ -4,6 +4,11 @@ All notable changes to Alloy are documented here. The release workflow
 publishes the section matching each version tag (e.g. `## 0.3.2`) as the body
 of the corresponding GitHub release, so add a section here before bumping.
 
+## Unreleased
+
+- **A model that stops answering no longer holds a turn forever.** A chat, thread or scheduled task that gets nothing from its model (no text, thinking or tool activity) for 10 minutes now fails with an error saying so. A slow turn that keeps making progress is never cut off. VM threads keep their own 55-minute limit. Before, a stuck Codex held a scheduled task for eight hours and kept the Mac from installing an update.
+- **Codex turns fail fast when Codex won't start.** If Codex doesn't answer within a minute while a turn starts, the turn fails with an error suggesting you check that `codex --version` works. Stop now works during that time too; before, it did nothing until Codex had started.
+
 ## 0.6.4
 
 - **Sending right after switching back to the app keeps the conversation.** If you sent a message while the app was still re-reading a conversation, for example on the phone just after returning to it, the app could save the conversation with only your new message, losing its history and renaming it after that message. It now reads the whole conversation before sending; if it can't, it doesn't send and gives your text back.
