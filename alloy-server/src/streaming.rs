@@ -38,6 +38,52 @@ const BROADCAST_CAP: usize = 256;
 const MAX_THINKING_BYTES: usize = 128 * 1024;
 const THINKING_TRUNCATED_MARKER: &str = "[earlier thinking truncated]\n";
 
+/// How long a turn may go without a sign of progress (text, thinking, a tool
+/// call or a tool result) before it fails. A turn that keeps producing is never
+/// cut off. Without this a model whose CLI stops answering holds the turn, and
+/// any update waiting for the app to be idle, forever (observed: a Codex task
+/// that hung for eight hours).
+const SILENCE_LIMIT: Duration = Duration::from_secs(10 * 60);
+
+/// A VM turn has none: it ends itself at `workspace::TURN_LIMIT`, and must,
+/// because ending it there is what shuts the VM down and removes its links.
+/// Dropping it from out here would skip that and leave the VM running.
+fn silence_limit(in_vm: bool) -> Option<Duration> {
+    (!in_vm).then_some(SILENCE_LIMIT)
+}
+
+/// When the turn last showed progress.
+#[derive(Clone)]
+struct Activity(Arc<Mutex<tokio::time::Instant>>);
+
+impl Activity {
+    fn new() -> Self {
+        Self(Arc::new(Mutex::new(tokio::time::Instant::now())))
+    }
+
+    fn touch(&self) {
+        *self.0.lock().unwrap() = tokio::time::Instant::now();
+    }
+
+    /// Resolves once nothing has happened for `limit`.
+    async fn silent_for(&self, limit: Duration) {
+        loop {
+            let deadline = *self.0.lock().unwrap() + limit;
+            if tokio::time::Instant::now() >= deadline {
+                return;
+            }
+            tokio::time::sleep_until(deadline).await;
+        }
+    }
+}
+
+fn silence_error(model: &str, limit: Duration) -> String {
+    format!(
+        "{model} sent nothing for {} minutes, so Alloy stopped this turn.",
+        limit.as_secs() / 60
+    )
+}
+
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum SessionStatus {
@@ -434,11 +480,15 @@ async fn run_stream(
     };
     let upstream_model = upstream_model.to_string();
     // A workspace's turns run in its VM, never on this machine.
+    let mut in_vm = false;
     let provider = if params.skip_persist {
         provider
     } else {
         match crate::workspace::provider_for(&vault, &tools, &params.conversation_id, &params.model).await {
-            Ok(Some(workspace)) => workspace,
+            Ok(Some(workspace)) => {
+                in_vm = true;
+                workspace
+            }
             Ok(None) => provider,
             Err(msg) => {
                 let persisted = persist_conversation_error(&session, &vault, &params, &msg, None).await;
@@ -452,9 +502,12 @@ async fn run_stream(
 
     // Keep visible content and provider-supplied thinking on separate channels.
     // Thinking is bounded and replayable but never copied into the final result.
+    let activity = Activity::new();
     let session_pump = session.clone();
+    let pump_activity = activity.clone();
     let pump = tokio::spawn(async move {
         while let Some(delta) = delta_rx.recv().await {
+            pump_activity.touch();
             match delta {
                 ProviderStreamEvent::Thinking(text) => {
                     {
@@ -492,6 +545,7 @@ async fn run_stream(
     // appends them to the session's tool_history for late-subscriber replay.
     let sink: Arc<dyn ToolEventSink> = Arc::new(SessionToolSink {
         session: session.clone(),
+        activity: activity.clone(),
     });
 
     // Explicit `/skill_name` invocation: append the skill's instructions to this
@@ -625,7 +679,25 @@ async fn run_stream(
     };
 
     let started = std::time::Instant::now();
-    let result = execute_with_tools(loop_req, tools, sink).await;
+    // Dropping the turn on silence also ends a CLI provider's process: each is
+    // spawned with `kill_on_drop`.
+    let limit = silence_limit(in_vm);
+    // Preparing the turn (compaction may call the model) doesn't count.
+    activity.touch();
+    let silence = async {
+        match limit {
+            Some(limit) => activity.silent_for(limit).await,
+            None => std::future::pending().await,
+        }
+    };
+    let result = tokio::select! {
+        result = execute_with_tools(loop_req, tools, sink) => result,
+        _ = silence => {
+            let limit = limit.expect("only a limit ends a turn for silence");
+            tracing::warn!(model = %params.model, minutes = limit.as_secs() / 60, "turn went silent; stopping it");
+            Err(anyhow::anyhow!(silence_error(&params.model, limit)))
+        }
+    };
     let duration_ms = started.elapsed().as_millis() as u64;
     let _ = pump.await;
 
@@ -1136,10 +1208,12 @@ fn collect_tool_uses(history: &[ToolHistoryEntry]) -> Vec<PersistedToolUse> {
 
 struct SessionToolSink {
     session: Arc<Session>,
+    activity: Activity,
 }
 
 impl ToolEventSink for SessionToolSink {
     fn on_tool_use(&self, call: &ToolCall) {
+        self.activity.touch();
         {
             let mut inner = self.session.inner.lock().unwrap();
             if let Some(ToolHistoryEntry::Use { name, input, .. }) = inner
@@ -1165,6 +1239,7 @@ impl ToolEventSink for SessionToolSink {
     }
 
     fn on_tool_result(&self, result: &ToolResult) {
+        self.activity.touch();
         {
             let mut inner = self.session.inner.lock().unwrap();
             inner.tool_history.push(ToolHistoryEntry::Result {
@@ -1959,6 +2034,142 @@ echo '{"type":"result","is_error":false,"result":"Logged back in"}'
         );
     }
 
+    /// Streams a little, then never again: a CLI that stopped answering.
+    struct GoesSilentProvider;
+
+    #[async_trait]
+    impl Provider for GoesSilentProvider {
+        async fn stream(&self, req: StreamRequest) -> anyhow::Result<StreamResult> {
+            let _ = req
+                .delta_tx
+                .send(ProviderStreamEvent::Content("partial answer".into()));
+            std::future::pending::<()>().await;
+            unreachable!()
+        }
+
+        async fn generate_title(&self, _user: &str, _assistant: &str, _model: &str) -> String {
+            String::new()
+        }
+
+        fn supports_tools(&self, _model: &str) -> bool {
+            false
+        }
+    }
+
+    /// Slow but steady: some sign of progress every nine minutes, for over
+    /// half an hour.
+    struct SlowProvider;
+
+    #[async_trait]
+    impl Provider for SlowProvider {
+        async fn stream(&self, req: StreamRequest) -> anyhow::Result<StreamResult> {
+            let nine_minutes = Duration::from_secs(9 * 60);
+            tokio::time::sleep(nine_minutes).await;
+            let _ = req
+                .delta_tx
+                .send(ProviderStreamEvent::Thinking("weighing it".into()));
+            tokio::time::sleep(nine_minutes).await;
+            req.tool_sink.on_tool_use(&ToolCall {
+                id: "search-1".into(),
+                name: "web_search".into(),
+                input: json!({}),
+            });
+            tokio::time::sleep(nine_minutes).await;
+            req.tool_sink.on_tool_result(&ToolResult {
+                tool_use_id: "search-1".into(),
+                content: "results".into(),
+                is_error: None,
+            });
+            tokio::time::sleep(nine_minutes).await;
+            let _ = req
+                .delta_tx
+                .send(ProviderStreamEvent::Content("done".into()));
+            Ok(StreamResult {
+                content: "done".into(),
+                usage: None,
+                stop_reason: "end_turn".into(),
+                tool_calls: vec![],
+            })
+        }
+
+        async fn generate_title(&self, _user: &str, _assistant: &str, _model: &str) -> String {
+            String::new()
+        }
+
+        fn supports_tools(&self, _model: &str) -> bool {
+            false
+        }
+    }
+
+    /// A scheduled task's turn, which runs with nobody watching.
+    async fn run_task_turn(provider: Arc<dyn Provider>) -> anyhow::Result<SessionOutcome> {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Arc::new(Vault::new(dir.path().to_path_buf()).unwrap());
+        let providers = ProviderRegistry::from_test_provider("test", provider);
+        let tools = Arc::new(ToolRegistry::new(
+            Arc::new(Config::default()),
+            vault.clone(),
+            providers.clone(),
+            Arc::new(SkillRegistry::new()),
+        ));
+        run_to_completion(
+            &SessionRegistry::new(),
+            providers,
+            vault,
+            tools,
+            Arc::new(ModelCache::new()),
+            CompactionSettings::default(),
+            None,
+            StartParams {
+                session_id: "task-session".into(),
+                conversation_id: "task".into(),
+                assistant_message_id: None,
+                model: "test/model".into(),
+                effort: None,
+                messages: vec![user_msg("check the price")],
+                system_prompt: None,
+                is_first_message: false,
+                user_message_content: "check the price".into(),
+                invoke_skill: None,
+                skip_persist: true,
+                retry_connect: false,
+                execution_policy: ExecutionPolicy::interactive(),
+                threads: None,
+                cloud_trust_only: false,
+            },
+        )
+        .await
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_turn_that_goes_silent_fails_after_ten_minutes() {
+        let started = tokio::time::Instant::now();
+        let error = run_task_turn(Arc::new(GoesSilentProvider))
+            .await
+            .expect_err("a silent turn must fail, not wait forever");
+
+        assert!(
+            error
+                .to_string()
+                .contains("test/model sent nothing for 10 minutes, so Alloy stopped this turn."),
+            "{error}"
+        );
+        let waited = started.elapsed();
+        assert!(waited >= SILENCE_LIMIT && waited < SILENCE_LIMIT + Duration::from_secs(5), "{waited:?}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_slow_turn_that_keeps_making_progress_is_not_cut_off() {
+        let outcome = run_task_turn(Arc::new(SlowProvider)).await.unwrap();
+        assert_eq!(outcome.content, "done");
+    }
+
+    #[test]
+    fn a_vm_turn_is_left_to_its_own_limit() {
+        assert_eq!(silence_limit(false), Some(Duration::from_secs(10 * 60)));
+        assert_eq!(silence_limit(true), None);
+    }
+
     #[tokio::test]
     async fn a_failed_turn_without_reasoning_records_none() {
         let (failed, yaml) = run_failing_turn(Arc::new(FailingThinkingProvider {
@@ -2402,6 +2613,7 @@ echo '{"type":"result","is_error":false,"result":"Logged back in"}'
         let session = registry.get("session").unwrap();
         let sink = SessionToolSink {
             session: session.clone(),
+            activity: Activity::new(),
         };
 
         sink.on_tool_use(&ToolCall {
