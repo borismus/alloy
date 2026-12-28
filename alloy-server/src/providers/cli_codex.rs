@@ -390,12 +390,9 @@ impl CliCodexProvider {
         )
         .await
         .map_err(anyhow::Error::msg)?;
-        ensure_rpc_success(
-            read_rpc_response(&mut lines, 1)
-                .await
-                .map_err(anyhow::Error::msg)?,
-        )
-        .map_err(anyhow::Error::msg)?;
+        if startup_response(&mut lines, 1, "initialize", &mut cancel).await?.is_none() {
+            return Ok(cancelled_result(String::new(), None));
+        }
         write_rpc(
             &mut stdin,
             &serde_json::json!({"method": "initialized", "params": {}}),
@@ -413,12 +410,11 @@ impl CliCodexProvider {
         )
         .await
         .map_err(anyhow::Error::msg)?;
-        let thread_response = ensure_rpc_success(
-            read_rpc_response(&mut lines, 2)
-                .await
-                .map_err(anyhow::Error::msg)?,
-        )
-        .map_err(anyhow::Error::msg)?;
+        let Some(thread_response) =
+            startup_response(&mut lines, 2, "thread/start", &mut cancel).await?
+        else {
+            return Ok(cancelled_result(String::new(), None));
+        };
         let thread_id = thread_response
             .pointer("/result/thread/id")
             .and_then(Value::as_str)
@@ -435,12 +431,11 @@ impl CliCodexProvider {
         )
         .await
         .map_err(anyhow::Error::msg)?;
-        let turn_response = ensure_rpc_success(
-            read_rpc_response(&mut lines, 3)
-                .await
-                .map_err(anyhow::Error::msg)?,
-        )
-        .map_err(anyhow::Error::msg)?;
+        let Some(turn_response) =
+            startup_response(&mut lines, 3, "turn/start", &mut cancel).await?
+        else {
+            return Ok(cancelled_result(String::new(), None));
+        };
         let turn_id = turn_response
             .pointer("/result/turn/id")
             .and_then(Value::as_str)
@@ -670,6 +665,40 @@ async fn write_rpc(stdin: &mut tokio::process::ChildStdin, message: &Value) -> R
         .flush()
         .await
         .map_err(|e| format!("Codex app-server write failed: {e}"))
+}
+
+/// How long each step of starting a Codex turn (initialize, thread/start,
+/// turn/start) may take. A working Codex answers each in about a second. One
+/// that never answers (observed: a `codex` binary stuck before it ran any code)
+/// would otherwise hold the turn forever, out of reach of Stop as well.
+const STARTUP_STEP_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Wait for the answer to one startup request. `None` means the user stopped
+/// the turn first; a Codex that doesn't answer in time is an error.
+async fn startup_response<R: AsyncBufRead + Unpin>(
+    lines: &mut Lines<R>,
+    id: u64,
+    method: &str,
+    cancel: &mut tokio::sync::watch::Receiver<bool>,
+) -> anyhow::Result<Option<Value>> {
+    let stopped = async {
+        // With nobody left to send Stop, only an answer or the limit ends this.
+        if cancel.wait_for(|stop| *stop).await.is_err() {
+            std::future::pending::<()>().await;
+        }
+    };
+    tokio::select! {
+        response = read_rpc_response(lines, id) => {
+            let response = response.map_err(anyhow::Error::msg)?;
+            Ok(Some(ensure_rpc_success(response).map_err(anyhow::Error::msg)?))
+        }
+        _ = stopped => Ok(None),
+        _ = tokio::time::sleep(STARTUP_STEP_TIMEOUT) => anyhow::bail!(
+            "Codex didn't answer `{method}` within {} seconds, so this turn was stopped. \
+             Check that `codex --version` finishes in a terminal on this machine.",
+            STARTUP_STEP_TIMEOUT.as_secs()
+        ),
+    }
 }
 
 async fn read_rpc_response<R: AsyncBufRead + Unpin>(
@@ -1857,6 +1886,50 @@ echo '{"method":"turn/completed","params":{"threadId":"thread-1","turn":{"id":"t
             .unwrap();
         assert_eq!(result.stop_reason, "cancelled");
         assert_eq!(result.content, "Partial");
+    }
+
+    /// A Codex that starts but never answers: the hang seen when the binary
+    /// was stuck before running any code.
+    #[cfg(unix)]
+    const SILENT_CODEX: &str = "#!/bin/sh\nexec sleep 600\n";
+
+    #[cfg(unix)]
+    #[tokio::test(start_paused = true)]
+    async fn a_codex_that_never_answers_fails_the_turn_instead_of_hanging() {
+        let (provider, _dir) = scripted_provider(SILENT_CODEX);
+        let (_cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
+        let (delta_tx, _delta_rx) = tokio::sync::mpsc::unbounded_channel();
+
+        let error = provider
+            .stream(stream_request(vec![user("hi")], cancel_rx, delta_tx))
+            .await
+            .expect_err("a silent Codex must fail the turn");
+
+        let message = error.to_string();
+        assert!(message.contains("`initialize`"), "{message}");
+        assert!(message.contains("60 seconds"), "{message}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stop_works_while_codex_is_still_starting() {
+        let (provider, _dir) = scripted_provider(SILENT_CODEX);
+        let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
+        let (delta_tx, _delta_rx) = tokio::sync::mpsc::unbounded_channel();
+        let handle = tokio::spawn(async move {
+            provider
+                .stream(stream_request(vec![user("hi")], cancel_rx, delta_tx))
+                .await
+        });
+
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        cancel_tx.send(true).unwrap();
+        let result = tokio::time::timeout(Duration::from_secs(5), handle)
+            .await
+            .expect("Stop must end a turn whose Codex never started")
+            .expect("provider task")
+            .unwrap();
+        assert_eq!(result.stop_reason, "cancelled");
     }
 
     #[test]

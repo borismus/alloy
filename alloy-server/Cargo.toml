@@ -59,3 +59,5 @@ libc = "0.2"
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }
+# Paused clocks, so tests of minute-long limits run in milliseconds.
+tokio = { version = "1", features = ["full", "test-util"] }
