@@ -60,7 +60,15 @@ pub async fn execute(
     ctx: &ToolContext,
     input: &Value,
 ) -> Result<String, String> {
-    let directory = input_string(input, "directory").unwrap_or("").trim();
+    // The other file tools call it `path`, and some models (Gemini through
+    // Antigravity) pass that here too, so it is accepted as another name.
+    let given = |key| input_string(input, key).map(str::trim).filter(|s| !s.is_empty());
+    let directory = match (given("directory"), given("path")) {
+        (Some(directory), Some(path)) if directory != path => {
+            return Err("Pass the directory to search once, as `directory`.".into())
+        }
+        (directory, path) => directory.or(path).unwrap_or(""),
+    };
     let query = input_string(input, "query").unwrap_or("");
     if directory.is_empty() {
         return Err("Missing required parameter: directory".into());
@@ -478,6 +486,34 @@ mod tests {
             let denied = execute(&reg, &ctx(true), &json!({ "directory": root, "query": "daily" })).await;
             assert!(denied.is_err(), "{root:?} must be denied: {denied:?}");
         }
+    }
+
+    /// Gemini through Antigravity calls this tool with `path`, the name the
+    /// other file tools use. Every such call used to fail with "Missing
+    /// required parameter: directory".
+    #[tokio::test]
+    async fn accepts_path_as_another_name_for_directory() {
+        let vault = TempDir::new("vault-path");
+        let external = TempDir::new("ext-path");
+        std::fs::create_dir_all(vault.0.join("tasks")).unwrap();
+        std::fs::write(vault.0.join("tasks/daily.yaml"), "title: Local daily briefing\n").unwrap();
+        std::fs::write(vault.0.join("config.yaml"), "apiKey: daily-secret\n").unwrap();
+        let reg = registry_with_private(&vault.0, &external.0);
+
+        let out = execute(&reg, &ctx(true), &json!({ "path": "tasks", "query": "daily" })).await.unwrap();
+        assert!(out.contains("tasks/daily.yaml"), "{out}");
+        let same = execute(&reg, &ctx(true), &json!({ "directory": "tasks", "path": "tasks", "query": "daily" })).await;
+        assert!(same.is_ok(), "{same:?}");
+
+        // The vault root stays out of reach under either name.
+        for root in [".", "/", "config.yaml"] {
+            let denied = execute(&reg, &ctx(true), &json!({ "path": root, "query": "daily" })).await;
+            assert!(denied.is_err(), "{root:?} must be denied: {denied:?}");
+        }
+        // Two different directories are refused rather than one picked: a
+        // record's reader looks at `path` first, and must see what was searched.
+        let both = execute(&reg, &ctx(true), &json!({ "directory": "tasks", "path": "notes", "query": "daily" })).await;
+        assert!(both.is_err(), "{both:?}");
     }
 
     #[tokio::test]
